@@ -30,6 +30,7 @@ class Conversation(TypedDict):
     calls: list[ToolCall]
     report: str
     messages: list[Message]
+    usage: dict[str, int]
 
 
 def tool_schema(tool: Any) -> dict[str, Any]:
@@ -53,6 +54,7 @@ class Author:
 
     async def write(self, task: str) -> Conversation:
         name, started = self.model.settings.model, time.time()
+        before = dict(getattr(self.model, "usage", {}))
         messages: list[Message] = [{"role": "system", "content": rules}, {"role": "user", "content": task}]
         calls: list[ToolCall] = []
         refused, report = 0, ""
@@ -86,4 +88,5 @@ class Author:
                     self.show(f"[{turn}] {call['name']} {json.dumps(args)[:300]}\n    -> {reply[:300]}")
                     calls.append({"turn": turn, "tool": call["name"], "arguments": args, "reply": reply})
                     messages.append({"role": "tool", "tool": call["name"], "id": call["id"], "content": reply[:self.reply_limit]})
-        return {"model": name, "task": task, "seconds": round(time.time() - started, 1), "calls": calls, "report": report, "messages": messages}
+        usage = {key: self.model.usage[key] - before[key] for key in before}  # empty for a model that does not count
+        return {"model": name, "task": task, "seconds": round(time.time() - started, 1), "calls": calls, "report": report, "messages": messages, "usage": usage}

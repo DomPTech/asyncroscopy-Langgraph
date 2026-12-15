@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -66,6 +67,15 @@ class Model:
         self.settings, self.secret = settings, os.environ.get(settings.key_env, "") if settings.key_env else ""
         self.native = not settings.url.rstrip("/").endswith("/v1")
         self.worker = ThreadPoolExecutor(1, "model")
+        self.usage = {"model_calls": 0, "tokens_read": 0, "tokens_written": 0}
+        self.counting = threading.Lock()
+
+    def count(self, read: int | None, written: int | None) -> None:
+        """Add one answered call to usage. A service that reports no token counts adds only the call."""
+        with self.counting:
+            self.usage["model_calls"] += 1
+            self.usage["tokens_read"] += read or 0
+            self.usage["tokens_written"] += written or 0
 
     def name(self, agent: "Agent") -> str:
         return agent.spec.get("model") or self.settings.model
@@ -106,8 +116,10 @@ class Model:
             if m.get("tool"):
                 one["tool_name"] = m["tool"]
             sent.append(one)
-        got = self._post("/api/chat", {"model": name, "messages": sent, "tools": tools, "stream": False, "think": False, "keep_alive": "30m",
-                                       "options": {"num_ctx": self.settings.context, "temperature": 0, "seed": 1}}, limit)["message"]
+        answer = self._post("/api/chat", {"model": name, "messages": sent, "tools": tools, "stream": False, "think": False, "keep_alive": "30m",
+                                          "options": {"num_ctx": self.settings.context, "temperature": 0, "seed": 1}}, limit)
+        self.count(answer.get("prompt_eval_count"), answer.get("eval_count"))
+        got = answer["message"]
         return got.get("content") or "", [{"id": f"call_{i}", "name": c["function"]["name"], "args": c["function"]["arguments"]}
                                           for i, c in enumerate(got.get("tool_calls") or [])]
 
@@ -124,7 +136,10 @@ class Model:
             if m.get("tool"):
                 one["tool_call_id"] = m["id"]
             sent.append(one)
-        got = self._post("/chat/completions", {"model": name, "messages": sent, "tools": tools, "temperature": 0, "seed": 1}, limit)["choices"][0]["message"]
+        answer = self._post("/chat/completions", {"model": name, "messages": sent, "tools": tools, "temperature": 0, "seed": 1}, limit)
+        used = answer.get("usage") or {}
+        self.count(used.get("prompt_tokens"), used.get("completion_tokens"))
+        got = answer["choices"][0]["message"]
         return got.get("content") or "", [{"id": c["id"], "name": c["function"]["name"], "args": c["function"]["arguments"]} for c in got.get("tool_calls") or []]
 
 

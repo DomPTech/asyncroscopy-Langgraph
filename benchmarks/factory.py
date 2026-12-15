@@ -78,7 +78,7 @@ class Factory:
         began = time.time()
         talk = asyncio.run(make_author(self.options).write(text))
         entry = {"attempt": attempt, "name": name, "seconds": round(time.time() - began, 1), "tool_calls": len(talk["calls"]),
-                 "summary": talk["report"][:600]}
+                 **talk.get("usage", {}), "summary": talk["report"][:600]}
         return {"attempt": attempt, "name": name, "history": [*state["history"], entry]}
 
     def validate(self, state: Campaign) -> Campaign:
@@ -94,7 +94,8 @@ class Factory:
             problems = [str(problem)]
         finally:
             library.close()
-        return {"problems": problems}
+        history = [*state["history"][:-1], {**state["history"][-1], "validation_problems": problems}]
+        return {"problems": problems, "history": history}
 
     def evaluate(self, task: Task, name: str, seeds: range) -> list[dict[str, Any]]:
         """Export the candidate and run the organisers' scorer on it, in its own process."""
@@ -106,8 +107,10 @@ class Factory:
         folder = self.out / f"{task}_{name}_{seeds.start}"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{task}.py").write_text(text, encoding="utf-8", newline="\n")
+        began = time.time()
         with self.fresh_twin():
             done = self.score(folder, task, seeds)
+        self.twin_seconds = round(time.time() - began, 1)
         (folder / "scorer.txt").write_text(done.stdout + done.stderr, encoding="utf-8")
         scored = folder / "result.json"
         runs = json.loads(scored.read_text(encoding="utf-8"))["tasks"][task].get("runs", []) if scored.exists() else []
@@ -149,7 +152,7 @@ class Factory:
             cases = self.evaluate(state["task"], state["name"], self.development_seeds)
         except (RuntimeError, subprocess.TimeoutExpired) as problem:
             return {"status": Status.INFRASTRUCTURE_ERROR, "problems": [str(problem)]}
-        history = [*state["history"][:-1], {**state["history"][-1], "development": cases}]
+        history = [*state["history"][:-1], {**state["history"][-1], "development": cases, "twin_seconds": getattr(self, "twin_seconds", None)}]
         return {"development": cases, "problems": [], "history": history}
 
     def freeze(self, state: Campaign) -> Campaign:
@@ -162,11 +165,17 @@ class Factory:
             return {"status": Status.INFRASTRUCTURE_ERROR, "problems": [str(problem)]}
         if cases[0]["export_hash"] != state["frozen"]:
             return {"status": Status.INFRASTRUCTURE_ERROR, "problems": ["the holdout file is not the frozen one"]}
+        self.holdout_twin_seconds = getattr(self, "twin_seconds", None)
         return {"holdout": cases, "status": Status.HOLDOUT_PASSED if all(c["passed"] for c in cases) else Status.HOLDOUT_FAILED}
 
     def record(self, state: Campaign) -> Campaign:
         status = state["status"] if state["status"] != Status.AUTHORING else Status.EXHAUSTED
         kept = {key: value for key, value in state.items() if key != "brief"}
+        history = state.get("history") or []
+        kept["totals"] = {"candidates": len(history), "model_calls": sum(h.get("model_calls", 0) for h in history),
+                          "tokens_read": sum(h.get("tokens_read", 0) for h in history), "tokens_written": sum(h.get("tokens_written", 0) for h in history),
+                          "author_seconds": round(sum(h.get("seconds", 0) for h in history), 1),
+                          "twin_seconds": round(sum(h.get("twin_seconds") or 0 for h in history) + (getattr(self, "holdout_twin_seconds", None) or 0), 1)}
         (self.out / f"{state['task']}.json").write_text(json.dumps({**kept, "status": status}, indent=1, default=str), encoding="utf-8")
         return {"status": status}
 
