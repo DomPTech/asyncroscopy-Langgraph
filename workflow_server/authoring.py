@@ -346,7 +346,7 @@ def manage(library: Library, action: str, name: str = "", spec: Any = None, guid
         return fail("spec is missing", f"send the workflow as an object in spec. Call view_workflow with name {manual_name} for the format")
     try:
         workflow = entry(library.merged(name, spec) if exists else {"name": name, **spec}, library)
-        bad = workflow.problems() or (library.breaks(workflow) if exists else [])
+        bad = workflow.problems() or (library.breaks(workflow) if exists and not library.is_shipped(name) else [])
     except (KeyError, TypeError, ValueError) as problem:
         bad = [say(problem)]
     if bad:
@@ -374,11 +374,16 @@ def manage(library: Library, action: str, name: str = "", spec: Any = None, guid
             made = library.create(workflow.spec, guide or "", author, reason)
     except (KeyError, ValueError) as problem:
         return fail(say(problem), "nothing was saved")
+    if made.get("kept"):
+        return {"ok": True, **made, **more, "next": f"saved as {made['name']}; the shipped {made['kept']} is unchanged. Test it with run_workflow and name {made['name']}, "
+                f"and patch {made['name']} from now on"}
     return {"ok": True, **made, **more, "next": "saved. Test it with run_workflow. If the run fails, patch the workflow and say in reason what was wrong"
             + (". If one of the similar ones already does this task, delete yours and use that one" if more.get("similar") else "")}
 
 
 def remove(library: Library, name: str) -> Reply:
+    if library.latest(name) and library.is_shipped(name):
+        return fail(f"{name} is a shipped workflow, so an agent cannot delete it", "nothing was deleted")
     try:
         return {"ok": True, **library.delete(name), "next": "deleted. Its old versions and runs stay in the database"}
     except KeyError as problem:

@@ -3,6 +3,7 @@ import os
 import sqlite3
 import threading
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,16 @@ class Library:
             now = self.latest(spec["name"])
             text = guide.read_text(encoding="utf-8") if guide.exists() else ""
             removed = now is None and self.latest(spec["name"], 1)
-            if (now is None and not removed) or (now and now["author"] == Author.SHIPPED and (now["spec"] != workflow.spec or now["guide"] != text)):
+            if now and now["author"] != Author.SHIPPED and self.is_shipped(spec["name"]):
+                # A library made before shipped workflows were protected: move the patched version to a name of its own.
+                try:
+                    moved = self.fork(entry(now["spec"], self), now["guide"], Author(now["author"]), now["request"] or "")["name"]
+                    note = f"its patched version is now {moved}"
+                except (KeyError, ValueError) as problem:
+                    note = f"its patched version could not be moved ({problem}); it stays in the version history"
+                self._store(workflow, text, Author.SHIPPED, "")
+                warnings.warn(f"{spec['name']} is shipped again as the repository has it; {note}", stacklevel=2)
+            elif (now is None and not removed) or (now and now["author"] == Author.SHIPPED and (now["spec"] != workflow.spec or now["guide"] != text)):
                 self._store(workflow, text, Author.SHIPPED, "")
 
     def latest(self, name: str, version: int | None = None) -> Row | None:
@@ -148,12 +158,36 @@ class Library:
                  for parent in self.parents(workflow.name)]
         return [f"this change breaks the workflow {name}, which uses it: {bad[0]}" for name, bad in found if bad]
 
+    def is_shipped(self, name: str) -> bool:
+        """True when name is a workflow that comes with the repository (workflow_server/workflows)."""
+        return bool(self.rows("select 1 from versions where name=? and author=? limit 1", (name, str(Author.SHIPPED))))
+
+    def free_name(self, name: str) -> str:
+        """The first name_2, name_3, ... that no workflow has ever used."""
+        used = {row["name"] for row in self.rows("select distinct name from versions")}
+        count = 2
+        while True:
+            made = f"{name[:60]}_{count}"
+            if made not in used:
+                return made
+            count += 1
+
+    def fork(self, workflow: Entry, guide: str, author: Author, request: str) -> dict[str, Any]:
+        """Save a changed shipped workflow under a new name, so that the shipped one stays as the repository has it."""
+        new = self.free_name(workflow.name)
+        copy = entry({**workflow.spec, "name": new}, self).check()
+        made = self._store(copy, guide, author, request)
+        return {**made, "kept": workflow.name,
+                "note": f"{workflow.name} is a shipped workflow, so it was not changed; this version was saved as {new}. Run {new}"}
+
     def patch(self, name: str, changes: Spec | None = None, guide: str | None = None, author: Author = Author.AGENT, request: str = "") -> dict[str, Any]:
         workflow = entry(self.merged(name, changes), self).check()
         now = self.latest(name)
         text = now["guide"] if guide is None else guide
         if workflow.spec == now["spec"] and text == now["guide"] and not changes:
             raise ValueError("the patch changes nothing")
+        if author != Author.SHIPPED and self.is_shipped(name):
+            return self.fork(workflow, text, author, request)
         for problem in self.breaks(workflow):
             raise ValueError(problem)
         return self._store(workflow, text, author, request)
