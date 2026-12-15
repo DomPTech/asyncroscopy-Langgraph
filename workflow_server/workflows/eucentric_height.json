@@ -29,7 +29,7 @@
   "zoom": {
    "act": "optics.magnification",
    "with": {
-    "magnification": "{inputs.magnification / max(1, visits.zoom)}"
+    "magnification": "{inputs.magnification / (1 + visits.zoom)}"
    }
   },
   "light": {

@@ -43,7 +43,7 @@
   "zoom": {
    "act": "optics.magnification",
    "with": {
-    "magnification": "{inputs.magnification / max(1, visits.zoom)}"
+    "magnification": "{inputs.magnification / (1 + visits.zoom)}"
    }
   },
   "coarse": {
@@ -181,7 +181,7 @@
   ]
  ],
  "outputs": {
-  "focus_m": "{final.defocus_m}",
+  "focus_m": "{aim.used.defocus_m}",
   "last_correction_m": "{left.value}",
   "astigmatism_hint_m": "{(along_x.defocus_m - along_y.defocus_m) / 2}",
   "quality": "{min(along_x.quality, along_y.quality)}"

@@ -1,6 +1,6 @@
 {
  "center_c2_aperture": {
-  "export_hash": "939018205efe9b24325d74b34d983448a51b46e69d39130a2eaa4d8035f4bc99",
+  "export_hash": "73b1290cdd5daf13ca9094bd224c8f235eb308b97907ca3787e85b7c87563b5f",
   "sources": {
    "workflow_server/challenge.py": "0227cbe3dd2a32cb4e16c588cbfefb1d7431de3db8e592847fa4ac71b57d0b37",
    "workflow_server/expressions.py": "2656874c3062df6ce4aa11baa1cc1510f70edb8d29cc48d45288480f7f1c00e2",
@@ -11,7 +11,7 @@
   },
   "task": "center_c2_aperture",
   "workflow": "center_c2_aperture",
-  "workflow_hash": "a8776282f0faf9d7063579b5327fc9e37ace0c2d78ca5f9d8d8d01f84db9e0dc",
+  "workflow_hash": "13381baa5e5c97bef45683adfed849ead8bf4c68bc0332331c1390849db119df",
   "workflows": [
    "center_c2_aperture",
    "eucentric_height",
@@ -21,7 +21,7 @@
   ]
  },
  "eucentric_height": {
-  "export_hash": "ce8a84a93a5dd894fe33cda94f0d4e2f9ea19f288fc44ac1c06b5ef14e801a6a",
+  "export_hash": "3f7fa0e46d2f1c94404bf83917d78963582a891bcea9cf380314a6fa3572b888",
   "sources": {
    "workflow_server/challenge.py": "0227cbe3dd2a32cb4e16c588cbfefb1d7431de3db8e592847fa4ac71b57d0b37",
    "workflow_server/expressions.py": "2656874c3062df6ce4aa11baa1cc1510f70edb8d29cc48d45288480f7f1c00e2",
@@ -32,7 +32,7 @@
   },
   "task": "eucentric_height",
   "workflow": "eucentric_height",
-  "workflow_hash": "698d7e7870f6df0dd3a177d03e02ce6820169372990bf3597c3aa4a807527365",
+  "workflow_hash": "f7fd00186248f4456f2222c5d2b97daab1a75a506cbd5b4150cc2037aa6d6bac",
   "workflows": [
    "eucentric_height",
    "light_field",
@@ -76,7 +76,7 @@
   ]
  },
  "tem_autofocus": {
-  "export_hash": "19b4eca08ba6feeb2ef3b7dd2d0a9311cff2ff3870e68e725b1020ffd137f959",
+  "export_hash": "5533ccc743a3e0f292dd3233e4b61c7defcbcf43a426f07512b7fcdd07024cb3",
   "sources": {
    "workflow_server/challenge.py": "0227cbe3dd2a32cb4e16c588cbfefb1d7431de3db8e592847fa4ac71b57d0b37",
    "workflow_server/expressions.py": "2656874c3062df6ce4aa11baa1cc1510f70edb8d29cc48d45288480f7f1c00e2",
@@ -87,7 +87,7 @@
   },
   "task": "tem_autofocus",
   "workflow": "tem_autofocus",
-  "workflow_hash": "8e46cdf0d1e05d51eee46b4c384196818ec401587c7dc6c6812be1ccf658034b",
+  "workflow_hash": "61bd97df6d647cbda0ca6d43129295c3d84232d9a3f8f54c88ae2a4905375538",
   "workflows": [
    "light_field",
    "measure_defocus",
