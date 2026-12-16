@@ -1,0 +1,295 @@
+{
+ "name": "map_region",
+ "description": "Tile a rectangle of the specimen with STEM scans and give every tile with its image, its stage reading and its measured position. Use it to survey an area larger than one image.",
+ "inputs": {
+  "width_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of the area",
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "height_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "height of the area",
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "x_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "stage x of the centre; empty for the present position",
+   "default": null,
+   "min": -0.002,
+   "max": 0.002
+  },
+  "y_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "stage y of the centre; empty for the present position",
+   "default": null,
+   "min": -0.002,
+   "max": 0.002
+  },
+  "fov_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of one tile",
+   "default": 3e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "overlap": {
+   "type": "number",
+   "unit": "",
+   "doc": "shared part of neighbouring tiles",
+   "default": 0.3,
+   "min": 0.05,
+   "max": 0.6
+  },
+  "size": {
+   "type": "integer",
+   "unit": "px",
+   "doc": "scan width and height",
+   "default": 2048,
+   "min": 256,
+   "max": 4096
+  },
+  "dwell_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "time per scan point",
+   "default": 2e-06,
+   "min": 5e-08,
+   "max": 0.001
+  },
+  "detector": {
+   "type": "string",
+   "unit": "",
+   "doc": "scan detector, empty for the usual one",
+   "default": ""
+  },
+  "calibrate": {
+   "type": "boolean",
+   "unit": "",
+   "doc": "measure the rotation and scale of the stage first when there is more than one tile; false uses turn and scale",
+   "default": true
+  },
+  "turn": {
+   "type": "list",
+   "unit": "",
+   "doc": "2 by 2; picture offset times this is the offset along the stage axes. Take it from calibrate_stage. The default is a scan that is parallel to the stage axes",
+   "default": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ]
+  },
+  "scale": {
+   "type": "number",
+   "unit": "",
+   "doc": "distance the picture moves for a stage move of 1",
+   "default": 1.0,
+   "min": 0.25,
+   "max": 4
+  }
+ },
+ "nodes": {
+  "lit": {
+   "act": "beam.blank",
+   "with": {
+    "blanked": false
+   }
+  },
+  "home": {
+   "read": "stage.move"
+  },
+  "centre": {
+   "step": "calculate",
+   "with": {
+    "value": [
+     "{home.x_m if inputs.x_m is None else inputs.x_m}",
+     "{home.y_m if inputs.y_m is None else inputs.y_m}"
+    ]
+   }
+  },
+  "plan": {
+   "step": "grid",
+   "with": {
+    "x_m": "{centre.value[0]}",
+    "y_m": "{centre.value[1]}",
+    "width_m": "{inputs.width_m}",
+    "height_m": "{inputs.height_m}",
+    "fov_m": "{inputs.fov_m}",
+    "overlap": "{inputs.overlap}"
+   }
+  },
+  "learn": {
+   "workflow": "calibrate_stage",
+   "with": {
+    "move_m": "{inputs.fov_m / 5}",
+    "fov_m": "{inputs.fov_m}"
+   }
+  },
+  "aim": {
+   "step": "next_tile",
+   "with": {
+    "points": "{plan.points}",
+    "before": "{first(aim.all, [])}",
+    "places": "{first(place.all, [])}"
+   },
+   "collect": true
+  },
+  "move": {
+   "act": "stage.move",
+   "with": {
+    "x_m": "{first(here.x_m + (aim.x_m - place.x_m) / first(learn.scale, inputs.scale), centre.value[0] + (aim.x_m - centre.value[0]) / first(learn.scale, inputs.scale))}",
+    "y_m": "{first(here.y_m + (aim.y_m - place.y_m) / first(learn.scale, inputs.scale), centre.value[1] + (aim.y_m - centre.value[1]) / first(learn.scale, inputs.scale))}"
+   }
+  },
+  "here": {
+   "read": "stage.move"
+  },
+  "scan": {
+   "act": "acquire.scan",
+   "with": {
+    "size": "{inputs.size}",
+    "dwell_s": "{inputs.dwell_s}",
+    "fov_m": "{inputs.fov_m}",
+    "detector": "{inputs.detector}"
+   },
+   "collect": true
+  },
+  "place": {
+   "step": "place_tile",
+   "with": {
+    "image": "{scan.image}",
+    "before": "{scan.all[:-1]}",
+    "places": "{first(place.all, [])}",
+    "pixel_m": "{scan.pixel_m}",
+    "x_m": "{aim.x_m}",
+    "y_m": "{aim.y_m}",
+    "turn": "{first(learn.turn, inputs.turn)}"
+   },
+   "collect": true
+  },
+  "tile": {
+   "step": "calculate",
+   "with": {
+    "value": {
+     "x_m": "{place.x_m}",
+     "y_m": "{place.y_m}",
+     "stage_x_m": "{here.x_m}",
+     "stage_y_m": "{here.y_m}",
+     "quality": "{place.quality}",
+     "pixel_m": "{scan.pixel_m}",
+     "key": "{scan.key}",
+     "image": "{scan.image}"
+    }
+   },
+   "collect": true
+  },
+  "tiles": {
+   "step": "column",
+   "with": {
+    "rows": "{tile.all}",
+    "name": "value"
+   }
+  },
+  "misses": {
+   "step": "keep",
+   "with": {
+    "found": "{tiles.value}",
+    "ranges": {
+     "quality": [
+      0,
+      0
+     ]
+    }
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "lit"
+  ],
+  [
+   "lit",
+   "home"
+  ],
+  [
+   "home",
+   "centre"
+  ],
+  [
+   "centre",
+   "plan"
+  ],
+  {
+   "from": "plan",
+   "when": "inputs.calibrate and plan.count > 1",
+   "to": "learn",
+   "otherwise": "aim"
+  },
+  [
+   "learn",
+   "aim"
+  ],
+  [
+   "aim",
+   "move"
+  ],
+  [
+   "move",
+   "here"
+  ],
+  [
+   "here",
+   "scan"
+  ],
+  [
+   "scan",
+   "place"
+  ],
+  [
+   "place",
+   "tile"
+  ],
+  {
+   "from": "tile",
+   "when": "aim.goal < plan.count - 1 or aim.bridge or (place.quality == 0 and not first(aim.all[-2].bridge if visits.aim > 1 else True, True))",
+   "to": "aim",
+   "otherwise": "tiles",
+   "max_visits": 1000
+  },
+  [
+   "tiles",
+   "misses"
+  ],
+  [
+   "misses",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "tiles": "{tiles.value}",
+  "count": "{visits.tile}",
+  "missed": "{misses.count}",
+  "turn": "{first(learn.turn, inputs.turn)}",
+  "scale": "{first(learn.scale, inputs.scale)}",
+  "centre": "{centre.value}"
+ },
+ "restore": [
+  "stage.move",
+  "optics.fov",
+  "beam.blank"
+ ],
+ "max_seconds": 3600
+}

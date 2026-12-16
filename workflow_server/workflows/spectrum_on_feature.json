@@ -1,0 +1,206 @@
+{
+ "name": "spectrum_on_feature",
+ "description": "Scan the present field, find the feature that stands out most (bright and large), park the beam on it and take an x-ray spectrum. Use it to learn what the main particle here is made of.",
+ "inputs": {
+  "fov_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of the survey scan, several times the size of the feature",
+   "default": 1e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "smallest_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "smallest feature to look for",
+   "default": 8e-09,
+   "min": 1e-10,
+   "max": 1e-05
+  },
+  "largest_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "largest feature to look for",
+   "default": 2e-07,
+   "min": 1e-10,
+   "max": 0.0001
+  },
+  "size": {
+   "type": "integer",
+   "unit": "px",
+   "doc": "scan width and height",
+   "default": 1024,
+   "min": 256,
+   "max": 4096
+  },
+  "dwell_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "time per scan point",
+   "default": 2e-06,
+   "min": 5e-08,
+   "max": 0.001
+  },
+  "detector": {
+   "type": "string",
+   "unit": "",
+   "doc": "scan detector, empty for the usual one",
+   "default": ""
+  },
+  "exposure_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "live time of a spectrum",
+   "default": 5.0,
+   "min": 0.01,
+   "max": 600
+  },
+  "spectrum_detector": {
+   "type": "string",
+   "unit": "",
+   "doc": "spectrum detector, empty for the usual one",
+   "default": ""
+  }
+ },
+ "nodes": {
+  "lit": {
+   "act": "beam.blank",
+   "with": {
+    "blanked": false
+   }
+  },
+  "here": {
+   "read": "stage.move"
+  },
+  "scan": {
+   "act": "acquire.scan",
+   "with": {
+    "size": "{inputs.size}",
+    "dwell_s": "{inputs.dwell_s}",
+    "fov_m": "{inputs.fov_m}",
+    "detector": "{inputs.detector}"
+   }
+  },
+  "measure": {
+   "step": "size_particles",
+   "with": {
+    "image": "{scan.image}",
+    "pixel_m": "{scan.pixel_m}",
+    "smallest_m": "{inputs.smallest_m}",
+    "largest_m": "{inputs.largest_m}"
+   }
+  },
+  "fits": {
+   "step": "keep",
+   "with": {
+    "found": "{measure.everything}",
+    "ranges": {
+     "size_m": [
+      "{inputs.smallest_m}",
+      "{inputs.largest_m}"
+     ],
+     "x": [
+      0.02,
+      0.98
+     ],
+     "y": [
+      0.02,
+      0.98
+     ]
+    }
+   }
+  },
+  "feature": {
+   "step": "pick",
+   "with": {
+    "rows": "{fits.found}",
+    "name": "sum"
+   }
+  },
+  "park": {
+   "act": "beam.place",
+   "with": {
+    "x": "{feature.best.x}",
+    "y": "{feature.best.y}"
+   }
+  },
+  "spectrum": {
+   "act": "acquire.spectrum",
+   "with": {
+    "exposure_s": "{inputs.exposure_s}",
+    "detector": "{inputs.spectrum_detector}"
+   }
+  },
+  "lines": {
+   "step": "line_counts",
+   "with": {
+    "counts": "{spectrum.counts}",
+    "channel_ev": "{spectrum.channel_ev}",
+    "offset_ev": "{spectrum.offset_ev}"
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "lit"
+  ],
+  [
+   "lit",
+   "here"
+  ],
+  [
+   "here",
+   "scan"
+  ],
+  [
+   "scan",
+   "measure"
+  ],
+  [
+   "measure",
+   "fits"
+  ],
+  [
+   "fits",
+   "feature"
+  ],
+  [
+   "feature",
+   "park"
+  ],
+  [
+   "park",
+   "spectrum"
+  ],
+  [
+   "spectrum",
+   "lines"
+  ],
+  [
+   "lines",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "elements": "{lines.elements}",
+  "lines": "{lines.lines}",
+  "table": "{lines.table}",
+  "total": "{lines.total}",
+  "key": "{spectrum.key}",
+  "counts": "{spectrum.counts}",
+  "channel_ev": "{spectrum.channel_ev}",
+  "offset_ev": "{spectrum.offset_ev}",
+  "feature": "{feature.best}",
+  "image_key": "{scan.key}",
+  "x_m": "{here.x_m}",
+  "y_m": "{here.y_m}"
+ },
+ "restore": [
+  "beam.place",
+  "optics.fov",
+  "beam.blank"
+ ],
+ "max_seconds": 900
+}

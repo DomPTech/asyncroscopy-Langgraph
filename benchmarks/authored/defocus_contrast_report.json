@@ -1,0 +1,89 @@
+{
+  "name": "defocus_contrast_report",
+  "description": "Takes images at specific defocus values (-2, -1, 0, 1, 2 um), reports their contrast, and restores the original focus.",
+  "edges": [
+    [
+      "start",
+      "begin"
+    ],
+    [
+      "begin",
+      "plan"
+    ],
+    [
+      "plan",
+      "focus"
+    ],
+    [
+      "focus",
+      "shot"
+    ],
+    [
+      "shot",
+      "score"
+    ],
+    {
+      "from": "score",
+      "max_visits": 5,
+      "otherwise": "scores",
+      "to": "focus",
+      "when": "visits.score < 5"
+    },
+    [
+      "scores",
+      "end"
+    ]
+  ],
+  "inputs": {
+    "size": {
+      "default": 512,
+      "doc": "image size",
+      "type": "integer"
+    }
+  },
+  "nodes": {
+    "begin": {
+      "read": "optics.focus"
+    },
+    "focus": {
+      "act": "optics.focus",
+      "with": {
+        "defocus_m": "{plan.values[visits.focus]}"
+      }
+    },
+    "plan": {
+      "step": "spread",
+      "with": {
+        "centre": 0,
+        "count": 5,
+        "span": 4e-06
+      }
+    },
+    "score": {
+      "collect": true,
+      "step": "contrast",
+      "with": {
+        "image": "{shot.image}"
+      }
+    },
+    "scores": {
+      "step": "column",
+      "with": {
+        "name": "contrast",
+        "rows": "{score.all}"
+      }
+    },
+    "shot": {
+      "act": "acquire.image",
+      "with": {
+        "size": "{inputs.size}"
+      }
+    }
+  },
+  "outputs": {
+    "contrasts": "{scores.value}"
+  },
+  "restore": [
+    "optics.focus"
+  ]
+}

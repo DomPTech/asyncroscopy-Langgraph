@@ -1,0 +1,24 @@
+# The workflow server. Start the microscope first, from its own repository: the EDMORE twin, a real instrument, or asyncroscopy.
+mcp:
+  name: workflow_server
+  http_host: 127.0.0.1
+  http_port: 8006
+# The microscope that workflows drive. AutoScript directly is the fastest.
+microscope: autoscript
+# Every server listed is connected when it is running and skipped when it is not; the next call tries again.
+# A tool node names its server, for example pytemlib.<tool>, so a workflow says which servers it needs.
+servers:
+  autoscript:
+    autoscript: "127.0.0.1:7524"
+  edmore_mcp:
+    url: http://127.0.0.1:8010/mcp
+    exclude: ["twin_*"]
+  asyncroscopy_mcp:
+    url: http://127.0.0.1:8200/mcp
+  pytemlib:
+    url: http://127.0.0.1:8003/mcp
+app: ""
+agent:
+  model: gemma4:31b
+search:
+  model: nomic-embed-text

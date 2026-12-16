@@ -1,0 +1,53 @@
+{
+  "name": "measure_drift_6_images",
+  "description": "Takes six images two seconds apart and reports the drift from the first to the last image in metres.",
+  "edges": [
+    [
+      "start",
+      "shot"
+    ],
+    [
+      "shot",
+      "wait"
+    ],
+    {
+      "from": "wait",
+      "max_visits": 6,
+      "otherwise": "drift_calc",
+      "to": "shot",
+      "when": "visits.shot < 6"
+    },
+    [
+      "drift_calc",
+      "end"
+    ]
+  ],
+  "inputs": {},
+  "nodes": {
+    "drift_calc": {
+      "step": "image_shift",
+      "with": {
+        "after": "{shot.image}",
+        "before": "{shot.all[0].image}",
+        "pixel_m": "{shot.all[0].pixel_m}",
+        "trust": 0
+      }
+    },
+    "shot": {
+      "act": "acquire.image",
+      "collect": true,
+      "with": {
+        "size": 512
+      }
+    },
+    "wait": {
+      "step": "wait",
+      "with": {
+        "seconds": 2
+      }
+    }
+  },
+  "outputs": {
+    "drift_m": "{hypot(drift_calc.x_m, drift_calc.y_m)}"
+  }
+}

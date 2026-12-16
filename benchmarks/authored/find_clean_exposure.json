@@ -1,0 +1,57 @@
+{
+  "name": "find_clean_exposure",
+  "description": "Finds a short exposure time that gives a clean image. Starts at 0.05s and doubles the exposure until the grain is below 0.06 or the exposure reaches 2s.",
+  "edges": [
+    [
+      "start",
+      "shot"
+    ],
+    [
+      "shot",
+      "score"
+    ],
+    {
+      "from": "score",
+      "max_visits": 20,
+      "otherwise": "end",
+      "to": "shot",
+      "when": "score.grain >= 0.06 and shot.used.exposure_s < 2.0"
+    }
+  ],
+  "inputs": {
+    "grain_threshold": {
+      "default": 0.06,
+      "doc": "Grain threshold for a clean image",
+      "type": "number"
+    },
+    "max_exposure_s": {
+      "default": 2,
+      "doc": "Maximum exposure time in seconds",
+      "type": "number"
+    },
+    "start_exposure_s": {
+      "default": 0.05,
+      "doc": "Starting exposure time in seconds",
+      "type": "number"
+    }
+  },
+  "nodes": {
+    "score": {
+      "collect": true,
+      "step": "lighting",
+      "with": {
+        "image": "{shot.image}"
+      }
+    },
+    "shot": {
+      "act": "acquire.image",
+      "with": {
+        "exposure_s": "{first(shot.used.exposure_s * 2, inputs.start_exposure_s)}"
+      }
+    }
+  },
+  "outputs": {
+    "chosen_exposure_s": "{shot.used.exposure_s}",
+    "final_grain": "{score.grain}"
+  }
+}

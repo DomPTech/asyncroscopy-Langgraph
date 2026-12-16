@@ -1,0 +1,43 @@
+{
+ "name": "check_defocus",
+ "description": "Check a defocus measurement before a workflow acts on it: measure again and accept the value only if the two agree.",
+ "inputs": {
+  "defocus_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "the defocus to check"
+  },
+  "quality": {
+   "type": "number",
+   "unit": "",
+   "doc": "match quality of that measurement",
+   "default": 0.0
+  },
+  "agree_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "the two measurements must agree this closely",
+   "default": 5e-08,
+   "min": 1e-10
+  }
+ },
+ "skill": "1. Run measure_defocus once, with no inputs.\n2. If it fails, or its trusted is false, answer accepted false and give its error or the reason.\n3. Compare its defocus_m with the defocus_m you were given. Accept only when they differ by less than agree_m.\n4. Answer with accepted, the defocus_m that measure_defocus gave, and one sentence that names both values.",
+ "tools": [
+  "measure_defocus"
+ ],
+ "answer": {
+  "accepted": {
+   "type": "boolean",
+   "doc": "true when the second measurement agrees"
+  },
+  "defocus_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "the second measurement"
+  },
+  "why": {
+   "type": "string",
+   "doc": "one sentence with both values"
+  }
+ }
+}

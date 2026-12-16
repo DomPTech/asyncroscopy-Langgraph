@@ -1,0 +1,23 @@
+{
+  "name": "defocus_agent",
+  "description": "An agent that brings the TEM to focus, deals with a poorly lit field, and says how far out the focus was.",
+  "inputs": {},
+  "skill": "1. Read optics.focus.\n2. Run tem_autofocus.\n3. If it fails, read the error. If the light is the cause, run light_field once, then run tem_autofocus once more.\n4. If it still fails, give up and repeat the last error.\n5. Answer with the defocus setting before and after.",
+  "tools": [
+    "optics.focus",
+    "tem_autofocus",
+    "light_field"
+  ],
+  "answer": {
+    "before_m": {
+      "type": "number",
+      "unit": "m",
+      "doc": "the defocus setting at the start"
+    },
+    "after_m": {
+      "type": "number",
+      "unit": "m",
+      "doc": "the defocus setting at the end"
+    }
+  }
+}

@@ -1,0 +1,240 @@
+{
+ "name": "rotation_centre",
+ "description": "Set the beam tilt so that the picture stays in place when the focus changes. The specimen must be near focus.",
+ "inputs": {
+  "magnification": {
+   "type": "number",
+   "unit": "x",
+   "doc": "magnification for measuring",
+   "default": 46000,
+   "min": 2000,
+   "max": 1000000.0
+  },
+  "swing_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "focus is changed this far to each side",
+   "default": 2.5e-05,
+   "min": 1e-06,
+   "max": 0.001
+  },
+  "probe_rad": {
+   "type": "number",
+   "unit": "rad",
+   "doc": "beam tilt used to learn the response",
+   "default": 0.001,
+   "min": 0.0001,
+   "max": 0.01
+  },
+  "repeats": {
+   "type": "integer",
+   "unit": "",
+   "doc": "measurements after the first correction",
+   "default": 2,
+   "min": 1,
+   "max": 8
+  }
+ },
+ "nodes": {
+  "tilt": {
+   "read": "optics.beam_tilt"
+  },
+  "focus": {
+   "read": "optics.focus"
+  },
+  "zoom": {
+   "act": "optics.magnification",
+   "with": {
+    "magnification": "{inputs.magnification}"
+   }
+  },
+  "light": {
+   "workflow": "light_field",
+   "with": {}
+  },
+  "aim": {
+   "step": "calculate",
+   "with": {
+    "value": "{first([solve.x, solve.y], [tilt.x_rad + [0, inputs.probe_rad, 0][visits.aim], tilt.y_rad + [0, 0, inputs.probe_rad][visits.aim]])}"
+   },
+   "collect": true
+  },
+  "lean": {
+   "act": "optics.beam_tilt",
+   "with": {
+    "x_rad": "{aim.value[0]}",
+    "y_rad": "{aim.value[1]}"
+   }
+  },
+  "under": {
+   "act": "optics.focus",
+   "with": {
+    "defocus_m": "{focus.defocus_m - inputs.swing_m}"
+   }
+  },
+  "shot_a": {
+   "act": "acquire.image",
+   "with": {
+    "exposure_s": "{light.exposure_s}"
+   }
+  },
+  "over": {
+   "act": "optics.focus",
+   "with": {
+    "defocus_m": "{focus.defocus_m + inputs.swing_m}"
+   }
+  },
+  "shot_b": {
+   "act": "acquire.image",
+   "with": {
+    "exposure_s": "{light.exposure_s}"
+   }
+  },
+  "shift": {
+   "step": "image_shift",
+   "with": {
+    "before": "{shot_a.image}",
+    "after": "{shot_b.image}",
+    "pixel_m": "{shot_a.pixel_m}",
+    "reversed": true,
+    "trust": 0
+   }
+  },
+  "seen": {
+   "step": "calculate",
+   "with": {
+    "value": "{[shift.x_m, shift.y_m]}"
+   },
+   "collect": true
+  },
+  "tried": {
+   "step": "column",
+   "with": {
+    "rows": "{aim.all}",
+    "name": "value"
+   }
+  },
+  "answers": {
+   "step": "column",
+   "with": {
+    "rows": "{seen.all}",
+    "name": "value"
+   }
+  },
+  "solve": {
+   "step": "zero_setting",
+   "with": {
+    "settings": "{tried.value}",
+    "measured": "{answers.value}"
+   }
+  },
+  "good": {
+   "step": "check",
+   "with": {
+    "ok": "{0.85 < solve.response / (2 * inputs.swing_m) < 1.18 and solve.evenness > 0.75}",
+    "message": "the picture did not follow the beam tilt as it should; use an area with more detail, another magnification or a smaller swing_m"
+   }
+  },
+  "settle": {
+   "act": "optics.beam_tilt",
+   "with": {
+    "x_rad": "{solve.x}",
+    "y_rad": "{solve.y}"
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "tilt"
+  ],
+  [
+   "tilt",
+   "focus"
+  ],
+  [
+   "focus",
+   "zoom"
+  ],
+  [
+   "zoom",
+   "light"
+  ],
+  [
+   "light",
+   "aim"
+  ],
+  [
+   "aim",
+   "lean"
+  ],
+  [
+   "lean",
+   "under"
+  ],
+  [
+   "under",
+   "shot_a"
+  ],
+  [
+   "shot_a",
+   "over"
+  ],
+  [
+   "over",
+   "shot_b"
+  ],
+  [
+   "shot_b",
+   "shift"
+  ],
+  [
+   "shift",
+   "seen"
+  ],
+  {
+   "from": "seen",
+   "when": "visits.seen < 3",
+   "to": "aim",
+   "otherwise": "tried",
+   "max_visits": 12
+  },
+  [
+   "tried",
+   "answers"
+  ],
+  [
+   "answers",
+   "solve"
+  ],
+  [
+   "solve",
+   "good"
+  ],
+  {
+   "from": "good",
+   "when": "visits.good <= inputs.repeats",
+   "to": "aim",
+   "otherwise": "settle",
+   "max_visits": 12
+  },
+  [
+   "settle",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "x_rad": "{solve.x}",
+  "y_rad": "{solve.y}",
+  "last_move_rad": "{solve.move}",
+  "misfit_rad": "{solve.misfit}",
+  "response": "{solve.response / (2 * inputs.swing_m)}",
+  "quality": "{shift.quality}"
+ },
+ "restore": [
+  "optics.magnification",
+  "optics.intensity",
+  "optics.focus"
+ ],
+ "max_seconds": 180
+}

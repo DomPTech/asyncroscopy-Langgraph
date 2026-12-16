@@ -1,0 +1,182 @@
+{
+ "name": "focus_sweep",
+ "description": "Sweep the defocus on the TEM camera and find the middle of the dip in fine contrast with a fit to all images. Use it on a thin specimen when the height is already right and no tilt method is available.",
+ "inputs": {
+  "span_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of a sweep; focus may start half of it away",
+   "default": 6e-06,
+   "min": 1e-07,
+   "max": 0.003
+  },
+  "count": {
+   "type": "integer",
+   "unit": "",
+   "doc": "images in a sweep",
+   "default": 9,
+   "min": 5,
+   "max": 31
+  },
+  "target_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "defocus to leave, from focus; negative is underfocus",
+   "default": 0.0,
+   "min": -0.0001,
+   "max": 0.0001
+  },
+  "size": {
+   "type": "integer",
+   "unit": "px",
+   "doc": "image width and height",
+   "default": 512,
+   "min": 64,
+   "max": 4096
+  },
+  "exposure_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "camera exposure",
+   "default": 1.0,
+   "min": 0.001,
+   "max": 10
+  },
+  "least_depth": {
+   "type": "number",
+   "unit": "",
+   "doc": "smallest accepted depth of the dip, in noise levels",
+   "default": 5.0,
+   "min": 0,
+   "max": 1000
+  }
+ },
+ "nodes": {
+  "lit": {
+   "act": "beam.blank",
+   "with": {
+    "blanked": false
+   }
+  },
+  "begin": {
+   "read": "optics.focus"
+  },
+  "plan": {
+   "step": "spread",
+   "with": {
+    "centre": "{first(dip.x, begin.defocus_m)}",
+    "span": "{inputs.span_m}",
+    "count": "{inputs.count}"
+   }
+  },
+  "focus": {
+   "act": "optics.focus",
+   "with": {
+    "defocus_m": "{plan.values[visits.focus % inputs.count]}"
+   }
+  },
+  "shot": {
+   "act": "acquire.image",
+   "with": {
+    "size": "{inputs.size}",
+    "exposure_s": "{inputs.exposure_s}"
+   }
+  },
+  "score": {
+   "step": "contrast",
+   "with": {
+    "image": "{shot.image}"
+   },
+   "collect": true
+  },
+  "scores": {
+   "step": "column",
+   "with": {
+    "rows": "{score.all[-inputs.count:]}",
+    "name": "sharpness"
+   }
+  },
+  "dip": {
+   "step": "valley",
+   "with": {
+    "x": "{plan.values}",
+    "y": "{scores.value}"
+   }
+  },
+  "found": {
+   "step": "check",
+   "with": {
+    "ok": "{dip.centred and dip.depth >= inputs.least_depth}",
+    "message": "no clear dip in contrast; light the whole field, use a longer exposure or a higher magnification, or set the height first"
+   }
+  },
+  "settle": {
+   "act": "optics.focus",
+   "with": {
+    "defocus_m": "{dip.x + inputs.target_m}"
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "lit"
+  ],
+  [
+   "lit",
+   "begin"
+  ],
+  [
+   "begin",
+   "plan"
+  ],
+  [
+   "plan",
+   "focus"
+  ],
+  [
+   "focus",
+   "shot"
+  ],
+  [
+   "shot",
+   "score"
+  ],
+  {
+   "from": "score",
+   "when": "visits.score % inputs.count != 0",
+   "to": "focus",
+   "otherwise": "scores",
+   "max_visits": 186
+  },
+  [
+   "scores",
+   "dip"
+  ],
+  {
+   "from": "dip",
+   "when": "not dip.centred and visits.dip < 6",
+   "to": "plan",
+   "otherwise": "found",
+   "max_visits": 6
+  },
+  [
+   "found",
+   "settle"
+  ],
+  [
+   "settle",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "focus_m": "{dip.x}",
+  "defocus_m": "{dip.x + inputs.target_m}",
+  "depth": "{dip.depth}",
+  "sweeps": "{visits.dip}"
+ },
+ "restore": [
+  "beam.blank"
+ ],
+ "max_seconds": 600
+}

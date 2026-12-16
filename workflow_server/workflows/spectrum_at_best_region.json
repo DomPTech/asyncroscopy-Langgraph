@@ -1,0 +1,187 @@
+{
+ "name": "spectrum_at_best_region",
+ "description": "Map an area, go to its brightest region, find the feature that stands out most there and take an x-ray spectrum on it. Use it when nobody has chosen where to look.",
+ "inputs": {
+  "width_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of the area to map",
+   "default": 4e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "height_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "height of the area to map",
+   "default": 4e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "map_fov_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of one map tile",
+   "default": 3e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "region_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of the region that is compared",
+   "default": 4e-07,
+   "min": 1e-09,
+   "max": 0.0001
+  },
+  "fov_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of the survey scan at the region",
+   "default": 1e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "smallest_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "smallest feature to look for",
+   "default": 8e-09,
+   "min": 1e-10,
+   "max": 1e-05
+  },
+  "largest_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "largest feature to look for",
+   "default": 2e-07,
+   "min": 1e-10,
+   "max": 0.0001
+  },
+  "exposure_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "live time of a spectrum",
+   "default": 5.0,
+   "min": 0.01,
+   "max": 600
+  },
+  "spectrum_detector": {
+   "type": "string",
+   "unit": "",
+   "doc": "spectrum detector, empty for the usual one",
+   "default": ""
+  }
+ },
+ "nodes": {
+  "map": {
+   "workflow": "map_region",
+   "with": {
+    "width_m": "{inputs.width_m}",
+    "height_m": "{inputs.height_m}",
+    "fov_m": "{inputs.map_fov_m}"
+   }
+  },
+  "look": {
+   "step": "brightest_region",
+   "with": {
+    "image": "{map.tiles[visits.look].image}",
+    "pixel_m": "{map.tiles[visits.look].pixel_m}",
+    "width_m": "{inputs.region_m}"
+   },
+   "collect": true
+  },
+  "best": {
+   "step": "pick",
+   "with": {
+    "rows": "{look.all}",
+    "name": "mean"
+   }
+  },
+  "target": {
+   "step": "to_stage",
+   "with": {
+    "tiles": [
+     [
+      "{best.best}"
+     ]
+    ],
+    "centres": [
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "matrix": "{map.turn}"
+   }
+  },
+  "move": {
+   "act": "stage.move",
+   "with": {
+    "x_m": "{map.tiles[best.index].stage_x_m + target.found[0].stage_x_m / map.scale}",
+    "y_m": "{map.tiles[best.index].stage_y_m + target.found[0].stage_y_m / map.scale}"
+   }
+  },
+  "measure": {
+   "workflow": "spectrum_on_feature",
+   "with": {
+    "fov_m": "{inputs.fov_m}",
+    "smallest_m": "{inputs.smallest_m}",
+    "largest_m": "{inputs.largest_m}",
+    "exposure_s": "{inputs.exposure_s}",
+    "spectrum_detector": "{inputs.spectrum_detector}"
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "map"
+  ],
+  [
+   "map",
+   "look"
+  ],
+  {
+   "from": "look",
+   "when": "visits.look < map.count",
+   "to": "look",
+   "otherwise": "best",
+   "max_visits": 900
+  },
+  [
+   "best",
+   "target"
+  ],
+  [
+   "target",
+   "move"
+  ],
+  [
+   "move",
+   "measure"
+  ],
+  [
+   "measure",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "elements": "{measure.elements}",
+  "lines": "{measure.lines}",
+  "table": "{measure.table}",
+  "total": "{measure.total}",
+  "key": "{measure.key}",
+  "feature": "{measure.feature}",
+  "image_key": "{measure.image_key}",
+  "x_m": "{measure.x_m}",
+  "y_m": "{measure.y_m}",
+  "counts": "{measure.counts}",
+  "channel_ev": "{measure.channel_ev}",
+  "offset_ev": "{measure.offset_ev}",
+  "tiles": "{map.count}",
+  "region": "{best.best}"
+ },
+ "restore": [],
+ "max_seconds": 3600
+}

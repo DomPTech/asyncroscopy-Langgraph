@@ -1,0 +1,72 @@
+{
+  "name": "focus_until_good",
+  "description": "Take an image, let an agent judge the focus, and let a second agent correct it until the image is good enough.",
+  "inputs": {
+    "size": {
+      "type": "integer",
+      "doc": "pixels along one side",
+      "default": 1024,
+      "min": 64,
+      "max": 4096
+    },
+    "exposure_s": {
+      "type": "number",
+      "unit": "s",
+      "doc": "exposure of each image",
+      "default": 0.5,
+      "min": 0.01,
+      "max": 10
+    }
+  },
+  "nodes": {
+    "shot": {
+      "act": "acquire.image",
+      "with": {
+        "size": "{inputs.size}",
+        "exposure_s": "{inputs.exposure_s}"
+      }
+    },
+    "judge": {
+      "agent": "focus_judge",
+      "with": {
+        "image": "{shot.image}"
+      }
+    },
+    "fix": {
+      "agent": "defocus_agent"
+    },
+    "final": {
+      "read": "optics.focus"
+    }
+  },
+  "edges": [
+    [
+      "start",
+      "shot"
+    ],
+    [
+      "shot",
+      "judge"
+    ],
+    {
+      "from": "judge",
+      "when": "judge.good_enough",
+      "to": "final",
+      "otherwise": "fix",
+      "max_visits": 3
+    },
+    [
+      "fix",
+      "shot"
+    ],
+    [
+      "final",
+      "end"
+    ]
+  ],
+  "outputs": {
+    "defocus_m": "{final.defocus_m}",
+    "looks": "{visits.judge}",
+    "why": "{judge.why}"
+  }
+}

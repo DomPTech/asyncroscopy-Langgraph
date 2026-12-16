@@ -1,0 +1,174 @@
+{
+ "name": "calibrate_stage",
+ "description": "Make two known stage moves, measure in STEM scans how the picture follows, and give the 2 by 2 matrix that turns picture offsets into stage offsets. Use it before moving to something seen in a scan.",
+ "inputs": {
+  "move_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "size of each stage move; a quarter of the field or less",
+   "default": 4e-07,
+   "min": 1e-09,
+   "max": 0.0001
+  },
+  "fov_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "width of the scan",
+   "default": 2e-06,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "size": {
+   "type": "integer",
+   "unit": "px",
+   "doc": "scan width and height",
+   "default": 1024,
+   "min": 256,
+   "max": 4096
+  },
+  "dwell_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "time per scan point",
+   "default": 1e-06,
+   "min": 5e-08,
+   "max": 0.001
+  },
+  "least_quality": {
+   "type": "number",
+   "unit": "",
+   "doc": "smallest accepted match between two images",
+   "default": 8.0,
+   "min": 1,
+   "max": 100
+  }
+ },
+ "nodes": {
+  "lit": {
+   "act": "beam.blank",
+   "with": {
+    "blanked": false
+   }
+  },
+  "home": {
+   "read": "stage.move"
+  },
+  "go": {
+   "act": "stage.move",
+   "with": {
+    "x_m": "{home.x_m + inputs.move_m if visits.go == 1 else None}",
+    "y_m": "{home.y_m + inputs.move_m if visits.go == 2 else None}"
+   }
+  },
+  "here": {
+   "read": "stage.move",
+   "collect": true
+  },
+  "scan": {
+   "act": "acquire.scan",
+   "with": {
+    "size": "{inputs.size}",
+    "dwell_s": "{inputs.dwell_s}",
+    "fov_m": "{inputs.fov_m}"
+   },
+   "collect": true
+  },
+  "shift_x": {
+   "step": "image_shift",
+   "with": {
+    "before": "{scan.all[0].image}",
+    "after": "{scan.all[1].image}",
+    "pixel_m": "{scan.pixel_m}",
+    "trust": 0
+   }
+  },
+  "shift_y": {
+   "step": "image_shift",
+   "with": {
+    "before": "{scan.all[1].image}",
+    "after": "{scan.all[2].image}",
+    "pixel_m": "{scan.pixel_m}",
+    "trust": 0
+   }
+  },
+  "clear": {
+   "step": "check",
+   "with": {
+    "ok": "{min(shift_x.quality, shift_y.quality) >= inputs.least_quality}",
+    "message": "the picture after a move does not match the one before; use a smaller move, a longer dwell time or an area with more detail"
+   }
+  },
+  "learn": {
+   "step": "stage_matrix",
+   "with": {
+    "stage_x_m": "{here.all[1].x_m - here.all[0].x_m}",
+    "stage_y_m": "{here.all[2].y_m - here.all[1].y_m}",
+    "shift_x": [
+     "{shift_x.x_m}",
+     "{shift_x.y_m}"
+    ],
+    "shift_y": [
+     "{shift_y.x_m}",
+     "{shift_y.y_m}"
+    ]
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "lit"
+  ],
+  [
+   "lit",
+   "home"
+  ],
+  [
+   "home",
+   "go"
+  ],
+  [
+   "go",
+   "here"
+  ],
+  [
+   "here",
+   "scan"
+  ],
+  {
+   "from": "scan",
+   "when": "visits.scan < 3",
+   "to": "go",
+   "otherwise": "shift_x",
+   "max_visits": 3
+  },
+  [
+   "shift_x",
+   "shift_y"
+  ],
+  [
+   "shift_y",
+   "clear"
+  ],
+  [
+   "clear",
+   "learn"
+  ],
+  [
+   "learn",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "matrix": "{learn.matrix}",
+  "turn": "{learn.turn}",
+  "scale": "{learn.scale}",
+  "quality": "{min(shift_x.quality, shift_y.quality)}"
+ },
+ "restore": [
+  "stage.move",
+  "optics.fov",
+  "beam.blank"
+ ],
+ "max_seconds": 300
+}

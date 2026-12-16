@@ -1,0 +1,134 @@
+"""The standalone skill files: their checks, that they run without the framework, and that they behave like the library."""
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from fake_autoscript import FakeMicroscope, install
+from workflow_server.challenge import TASKS, Task, find_particles_inputs, raster_count_inputs
+from workflow_server.export import assemble, check_skill, export, workflow_specs
+from workflow_server.library import Library
+from workflow_server.scope import DirectScope, plain
+
+PARAMS: dict[Task, dict] = {Task.FIND_PARTICLES: {"size_nm": [20, 60], "aspect": [1.0, 1.6]},
+                            Task.RASTER_COUNT: {"region_nm": [-1000.0, -1000.0, 1000.0, 1000.0]}}
+
+
+def load(path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"skill_{path.stem}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def skills(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("skills")
+    export(folder)
+    return folder
+
+
+def test_every_task_exports_and_passes_its_checks(skills: Path) -> None:
+    for task in Task:
+        text = (skills / f"{task}.py").read_text(encoding="utf-8")
+        assert check_skill(text) == []
+        assert "from ." not in text and "langgraph" not in text
+    again, _ = assemble(Task.FIND_PARTICLES)
+    assert again == (skills / "find_particles.py").read_text(encoding="utf-8")
+
+
+def test_the_checks_catch_forbidden_code() -> None:
+    bad = "import os\nimport langgraph\nSKILL = {}\ndef run(m):\n    eval('1')\n    m.service.autoscript.server.configuration.get_value('twin.metrics')\n"
+    problems = check_skill(bad)
+    for expected in ("imports os", "imports langgraph", "calls eval", "uses .get_value", "needs def run(microscope, **params)"):
+        assert expected in problems
+    assert any("twin-only" in one for one in problems)
+    sneaky = "SKILL = {}\ndef run(microscope, **params):\n    __builtins__['eval']('1')\n    getattr(importlib, 'import_module')('os')\n    return helper()\n"
+    problems = check_skill(sneaky)
+    for expected in ("uses __builtins__", "calls getattr", "uses helper, which the file does not define", "uses importlib, which the file does not define"):
+        assert expected in problems
+
+
+def test_the_committed_skill_files_match_the_source() -> None:
+    for task in Task:
+        text, _ = assemble(task)
+        assert (Path(__file__).parents[1] / "skills" / f"{task}.py").read_text(encoding="utf-8") == text, f"run: workflow_server export skills ({task})"
+
+
+def test_workflows_with_agents_are_not_exported() -> None:
+    library = Library(":memory:")
+    with pytest.raises(ValueError, match="agent"):
+        workflow_specs(library.workflow("focus_until_good"))
+    library.close()
+
+
+def test_the_boundary_converts_nanometres_and_refuses_unknown_parameters() -> None:
+    assert find_particles_inputs({"size_nm": [20, 60], "aspect": [1, 2]}) == pytest.approx({"smallest_m": 2e-8, "largest_m": 6e-8, "aspect_low": 1.0, "aspect_high": 2.0})
+    assert raster_count_inputs({"region_nm": [0, 0, 2000, 1000]}) == pytest.approx({"x_m": 1e-6, "y_m": 5e-7, "width_m": 2e-6, "height_m": 1e-6})
+    with pytest.raises(ValueError, match="unknown parameters"):
+        find_particles_inputs({"size_nm": [20, 60], "aspect": [1, 2], "seed": 3})
+    with pytest.raises(ValueError, match="finite"):
+        raster_count_inputs({"region_nm": [0, 0, float("nan"), 1]})
+    with pytest.raises(ValueError, match="unknown parameters"):
+        TASKS[Task.TEM_AUTOFOCUS].inputs({"defocus_nm": 3})
+
+
+def test_a_skill_runs_with_the_framework_blocked(skills: Path) -> None:
+    """In a fresh interpreter in which workflow_server, LangGraph and MCP cannot be imported."""
+    code = f"""
+import sys, importlib.abc, importlib.util
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+class Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name.split('.')[0] in ('workflow_server', 'langgraph', 'langchain_core', 'mcp', 'fastmcp', 'httpx', 'ollama', 'openai'):
+            raise ImportError('blocked ' + name)
+sys.meta_path.insert(0, Block())
+import pytest
+import fake_autoscript
+fake_autoscript.install(pytest.MonkeyPatch())
+spec = importlib.util.spec_from_file_location('skill', {str(skills / 'find_particles.py')!r})
+skill = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(skill)
+out = skill.run(fake_autoscript.FakeMicroscope(5), size_nm=[20, 60], aspect=[1.0, 1.6])
+assert len(out['positions_nm']) > 3, out
+assert not [name for name in sys.modules if name.split('.')[0] in ('workflow_server', 'langgraph')]
+print('ok', len(out['positions_nm']))
+"""
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.startswith("ok")
+
+
+def test_a_skill_refuses_a_microscope_that_is_not_a_simulator(skills: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+    skill = load(skills / "tem_autofocus.py")
+    with pytest.raises(Exception, match="known simulator"):
+        skill.run(FakeMicroscope(1, version="Talos F200X 3.2"))
+
+
+@pytest.mark.parametrize("task", list(Task))
+def test_a_skill_makes_the_same_calls_as_the_library(task: Task, skills: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The LangGraph run and the exported file, each on its own fake with the same seed, must act alike call for call."""
+    install(monkeypatch)
+    boundary = TASKS[task]
+    library = Library(":memory:")
+    graph_scope = FakeMicroscope(7)
+    record = library.workflow(boundary.workflow).run(DirectScope(graph_scope), boundary.inputs(PARAMS.get(task, {})))
+    library.close()
+    file_scope = FakeMicroscope(7)
+    skill = load(skills / f"{task}.py")
+    try:
+        got, error = skill.run(file_scope, **PARAMS.get(task, {})), ""
+    except RuntimeError as problem:
+        got, error = None, str(problem)
+    assert len(graph_scope.log) > 5
+    assert file_scope.log == graph_scope.log
+    if record["status"] == "done":
+        assert error == ""
+        assert got["outputs"] == plain(record["outputs"])
+        assert {key: value for key, value in got.items() if key not in ("outputs", "seconds", "role_calls")} == boundary.result(record["outputs"])
+    else:
+        assert error == f"{boundary.workflow} {record['status']}: {record['error']}"

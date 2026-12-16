@@ -1,0 +1,95 @@
+{
+  "name": "tilt_shift_sweep",
+  "description": "Tilts the stage from -10 to +10 degrees in 5 steps, takes an image at each tilt, and reports the shift compared to the previous image. Restores the initial tilt at the end.",
+  "edges": [
+    [
+      "start",
+      "begin"
+    ],
+    [
+      "begin",
+      "plan"
+    ],
+    [
+      "plan",
+      "tilt"
+    ],
+    [
+      "tilt",
+      "shot"
+    ],
+    {
+      "from": "shot",
+      "max_visits": 10,
+      "otherwise": "tilt",
+      "to": "shift",
+      "when": "visits.shot > 1"
+    },
+    {
+      "from": "shift",
+      "max_visits": 10,
+      "otherwise": "restore",
+      "to": "tilt",
+      "when": "visits.shift < 4"
+    },
+    [
+      "restore",
+      "end"
+    ]
+  ],
+  "inputs": {
+    "pixel_m": {
+      "default": 1e-09,
+      "doc": "Pixel size for shift calculation",
+      "type": "number"
+    }
+  },
+  "nodes": {
+    "begin": {
+      "read": "stage.move"
+    },
+    "plan": {
+      "step": "spread",
+      "with": {
+        "centre": 0,
+        "count": 5,
+        "span": 20
+      }
+    },
+    "restore": {
+      "act": "stage.move",
+      "with": {
+        "a_rad": "{begin.a_rad}"
+      }
+    },
+    "shift": {
+      "collect": true,
+      "step": "image_shift",
+      "with": {
+        "after": "{shot.image}",
+        "before": "{shot.all[visits.shot-2].image}",
+        "pixel_m": "{inputs.pixel_m}",
+        "trust": 0
+      }
+    },
+    "shot": {
+      "act": "acquire.image",
+      "collect": true,
+      "with": {
+        "size": 512
+      }
+    },
+    "tilt": {
+      "act": "stage.move",
+      "with": {
+        "a_rad": "{radians(plan.values[visits.tilt])}"
+      }
+    }
+  },
+  "outputs": {
+    "shifts": "{shift.all}"
+  },
+  "restore": [
+    "stage.move"
+  ]
+}

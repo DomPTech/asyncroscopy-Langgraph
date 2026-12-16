@@ -1,0 +1,140 @@
+{
+ "name": "spectrum_at_point",
+ "description": "Go to a known stage position, park the beam there and take an x-ray spectrum. Use it when the position comes from a map, a list or the user.",
+ "inputs": {
+  "x_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "stage x of the point",
+   "min": -0.002,
+   "max": 0.002
+  },
+  "y_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "stage y of the point",
+   "min": -0.002,
+   "max": 0.002
+  },
+  "fov_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "field of view while the beam is parked",
+   "default": 5e-07,
+   "min": 1e-09,
+   "max": 0.001
+  },
+  "exposure_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "live time of a spectrum",
+   "default": 5.0,
+   "min": 0.01,
+   "max": 600
+  },
+  "spectrum_detector": {
+   "type": "string",
+   "unit": "",
+   "doc": "spectrum detector, empty for the usual one",
+   "default": ""
+  }
+ },
+ "nodes": {
+  "move": {
+   "act": "stage.move",
+   "with": {
+    "x_m": "{inputs.x_m}",
+    "y_m": "{inputs.y_m}"
+   }
+  },
+  "here": {
+   "read": "stage.move"
+  },
+  "zoom": {
+   "act": "optics.fov",
+   "with": {
+    "fov_m": "{inputs.fov_m}"
+   }
+  },
+  "park": {
+   "act": "beam.place",
+   "with": {
+    "x": 0.5,
+    "y": 0.5
+   }
+  },
+  "lit": {
+   "act": "beam.blank",
+   "with": {
+    "blanked": false
+   }
+  },
+  "spectrum": {
+   "act": "acquire.spectrum",
+   "with": {
+    "exposure_s": "{inputs.exposure_s}",
+    "detector": "{inputs.spectrum_detector}"
+   }
+  },
+  "lines": {
+   "step": "line_counts",
+   "with": {
+    "counts": "{spectrum.counts}",
+    "channel_ev": "{spectrum.channel_ev}",
+    "offset_ev": "{spectrum.offset_ev}"
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "move"
+  ],
+  [
+   "move",
+   "here"
+  ],
+  [
+   "here",
+   "zoom"
+  ],
+  [
+   "zoom",
+   "park"
+  ],
+  [
+   "park",
+   "lit"
+  ],
+  [
+   "lit",
+   "spectrum"
+  ],
+  [
+   "spectrum",
+   "lines"
+  ],
+  [
+   "lines",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "elements": "{lines.elements}",
+  "lines": "{lines.lines}",
+  "table": "{lines.table}",
+  "total": "{lines.total}",
+  "key": "{spectrum.key}",
+  "counts": "{spectrum.counts}",
+  "channel_ev": "{spectrum.channel_ev}",
+  "offset_ev": "{spectrum.offset_ev}",
+  "x_m": "{here.x_m}",
+  "y_m": "{here.y_m}"
+ },
+ "restore": [
+  "beam.place",
+  "optics.fov",
+  "beam.blank"
+ ],
+ "max_seconds": 900
+}

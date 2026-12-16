@@ -1,0 +1,22 @@
+{
+  "name": "focus_judge",
+  "description": "Look at one TEM image and say if the focus is good enough to go on.",
+  "inputs": {
+    "image": {
+      "type": "image",
+      "doc": "the image to judge"
+    }
+  },
+  "skill": "Judge only the focus, not the sample.\n\n- Out of focus: edges and particles have bright or dark rings (Fresnel fringes) that are easy to see, or the whole image is smeared.\n- Near focus: small particles and thin film show very little contrast, and no rings. A flat, grainy image with faint particles is a sign of good focus, not of a missing sample.\n\nAnswer good_enough true when you see no clear rings and no smearing.",
+  "tools": [],
+  "answer": {
+    "good_enough": {
+      "type": "boolean",
+      "doc": "true when the focus is good enough"
+    },
+    "why": {
+      "type": "string",
+      "doc": "one short sentence"
+    }
+  }
+}

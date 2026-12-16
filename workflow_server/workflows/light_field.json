@@ -1,0 +1,89 @@
+{
+ "name": "light_field",
+ "description": "Spread the beam until it lights the whole camera image evenly. Use it before measuring focus, height or tilt from images.",
+ "inputs": {
+  "intensity": {
+   "type": "number",
+   "unit": "",
+   "doc": "first C2 intensity to try, on the spread side of the crossover",
+   "default": 0.65,
+   "min": 0,
+   "max": 1
+  },
+  "step": {
+   "type": "number",
+   "unit": "",
+   "doc": "how much to raise the intensity when the field is not lit",
+   "default": 0.07,
+   "min": 0.005,
+   "max": 0.3
+  }
+ },
+ "nodes": {
+  "widen": {
+   "act": "optics.intensity",
+   "with": {
+    "intensity": "{min(1.0, inputs.intensity + inputs.step * visits.widen)}"
+   }
+  },
+  "shot": {
+   "act": "acquire.image",
+   "with": {
+    "size": 512,
+    "exposure_s": 0.2
+   }
+  },
+  "look": {
+   "step": "lighting",
+   "with": {
+    "image": "{shot.image}"
+   }
+  },
+  "good": {
+   "step": "check",
+   "with": {
+    "ok": "{look.lit}",
+    "message": "the beam does not light the field evenly; look for a grid bar, a blanked beam or a beam far off the axis"
+   }
+  },
+  "final": {
+   "read": "optics.intensity"
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "widen"
+  ],
+  [
+   "widen",
+   "shot"
+  ],
+  [
+   "shot",
+   "look"
+  ],
+  {
+   "from": "look",
+   "when": "look.lit or visits.look >= 6",
+   "to": "good",
+   "otherwise": "widen",
+   "max_visits": 6
+  },
+  [
+   "good",
+   "final"
+  ],
+  [
+   "final",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "intensity": "{final.intensity}",
+  "exposure_s": "{0.2 * min(5.0, max(1.0, (look.grain / 0.05) ** 2))}",
+  "evenness": "{look.evenness}",
+  "mean": "{look.mean}"
+ },
+ "max_seconds": 120
+}

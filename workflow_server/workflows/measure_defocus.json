@@ -1,0 +1,292 @@
+{
+ "name": "measure_defocus",
+ "description": "Measure the defocus from the picture shift between two opposite beam tilts. It changes nothing for good and needs no calibration.",
+ "inputs": {
+  "tilt_rad": {
+   "type": "number",
+   "unit": "rad",
+   "doc": "beam tilt to each side",
+   "default": 0.005,
+   "min": 0.0001,
+   "max": 0.02
+  },
+  "offset_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "focus is measured this far below and above the present setting",
+   "default": 4e-06,
+   "min": 1e-07,
+   "max": 5e-05
+  },
+  "focus_limit_m": {
+   "type": "number",
+   "unit": "m",
+   "doc": "never set the objective further than this from zero",
+   "default": 3e-05,
+   "min": 1e-06,
+   "max": 0.003
+  },
+  "direction_rad": {
+   "type": "number",
+   "unit": "rad",
+   "doc": "direction of the tilt; 0 is along x",
+   "default": 0.0,
+   "min": -6.3,
+   "max": 6.3
+  },
+  "size": {
+   "type": "integer",
+   "unit": "px",
+   "doc": "image size",
+   "default": 512,
+   "min": 256,
+   "max": 4096
+  },
+  "exposure_s": {
+   "type": "number",
+   "unit": "s",
+   "doc": "exposure of each image",
+   "default": 0.2,
+   "min": 0.001,
+   "max": 10
+  },
+  "least_quality": {
+   "type": "number",
+   "unit": "",
+   "doc": "matches below this are not trusted",
+   "default": 10.0,
+   "min": 0,
+   "max": 1000
+  },
+  "strict": {
+   "type": "boolean",
+   "unit": "",
+   "doc": "true stops with an error when the result cannot be trusted",
+   "default": true
+  }
+ },
+ "nodes": {
+  "focus": {
+   "read": "optics.focus"
+  },
+  "tilt": {
+   "read": "optics.beam_tilt"
+  },
+  "low": {
+   "act": "optics.focus",
+   "with": {
+    "defocus_m": "{max(-inputs.focus_limit_m, focus.defocus_m - inputs.offset_m)}"
+   }
+  },
+  "low_dial": {
+   "read": "optics.focus"
+  },
+  "minus_low": {
+   "act": "optics.beam_tilt",
+   "with": {
+    "x_rad": "{tilt.x_rad - inputs.tilt_rad * cos(inputs.direction_rad)}",
+    "y_rad": "{tilt.y_rad - inputs.tilt_rad * sin(inputs.direction_rad)}"
+   }
+  },
+  "shot_a": {
+   "act": "acquire.image",
+   "with": {
+    "size": "{inputs.size}",
+    "exposure_s": "{inputs.exposure_s}"
+   }
+  },
+  "plus_low": {
+   "act": "optics.beam_tilt",
+   "with": {
+    "x_rad": "{tilt.x_rad + inputs.tilt_rad * cos(inputs.direction_rad)}",
+    "y_rad": "{tilt.y_rad + inputs.tilt_rad * sin(inputs.direction_rad)}"
+   }
+  },
+  "shot_b": {
+   "act": "acquire.image",
+   "with": {
+    "size": "{inputs.size}",
+    "exposure_s": "{inputs.exposure_s}"
+   }
+  },
+  "high": {
+   "act": "optics.focus",
+   "with": {
+    "defocus_m": "{min(inputs.focus_limit_m, focus.defocus_m + inputs.offset_m)}"
+   }
+  },
+  "high_dial": {
+   "read": "optics.focus"
+  },
+  "plus_high": {
+   "act": "optics.beam_tilt",
+   "with": {
+    "x_rad": "{tilt.x_rad + inputs.tilt_rad * cos(inputs.direction_rad)}",
+    "y_rad": "{tilt.y_rad + inputs.tilt_rad * sin(inputs.direction_rad)}"
+   }
+  },
+  "shot_c": {
+   "act": "acquire.image",
+   "with": {
+    "size": "{inputs.size}",
+    "exposure_s": "{inputs.exposure_s}"
+   }
+  },
+  "minus_high": {
+   "act": "optics.beam_tilt",
+   "with": {
+    "x_rad": "{tilt.x_rad - inputs.tilt_rad * cos(inputs.direction_rad)}",
+    "y_rad": "{tilt.y_rad - inputs.tilt_rad * sin(inputs.direction_rad)}"
+   }
+  },
+  "shot_d": {
+   "act": "acquire.image",
+   "with": {
+    "size": "{inputs.size}",
+    "exposure_s": "{inputs.exposure_s}"
+   }
+  },
+  "shift_low": {
+   "step": "image_shift",
+   "with": {
+    "before": "{shot_a.image}",
+    "after": "{shot_b.image}",
+    "pixel_m": "{shot_a.pixel_m}",
+    "trust": 0
+   }
+  },
+  "shift_high": {
+   "step": "image_shift",
+   "with": {
+    "before": "{shot_d.image}",
+    "after": "{shot_c.image}",
+    "pixel_m": "{shot_d.pixel_m}",
+    "trust": 0
+   }
+  },
+  "fit": {
+   "step": "tilt_focus",
+   "with": {
+    "now_m": "{focus.defocus_m}",
+    "low_m": "{low_dial.defocus_m}",
+    "high_m": "{high_dial.defocus_m}",
+    "shift_low": [
+     "{shift_low.x_m}",
+     "{shift_low.y_m}"
+    ],
+    "shift_high": [
+     "{shift_high.x_m}",
+     "{shift_high.y_m}"
+    ],
+    "tilt_rad": "{inputs.tilt_rad}"
+   }
+  },
+  "trust": {
+   "step": "calculate",
+   "with": {
+    "value": "{(min(shift_low.quality, shift_high.quality) >= inputs.least_quality and 0.75 < fit.scale < 1.35) or (min(shift_low.quality, shift_high.quality) >= 0.6 * inputs.least_quality and abs(fit.scale - 1) < 0.03 and abs(fit.across_m) < 0.03 * inputs.offset_m)}"
+   }
+  },
+  "good": {
+   "step": "check",
+   "with": {
+    "ok": "{trust.value or not inputs.strict}",
+    "message": "the pictures did not match well enough to measure defocus; light the field, use a lower magnification, a larger offset_m, or move to an area with more detail"
+   }
+  }
+ },
+ "edges": [
+  [
+   "start",
+   "focus"
+  ],
+  [
+   "focus",
+   "tilt"
+  ],
+  [
+   "tilt",
+   "low"
+  ],
+  [
+   "low",
+   "low_dial"
+  ],
+  [
+   "low_dial",
+   "minus_low"
+  ],
+  [
+   "minus_low",
+   "shot_a"
+  ],
+  [
+   "shot_a",
+   "plus_low"
+  ],
+  [
+   "plus_low",
+   "shot_b"
+  ],
+  [
+   "shot_b",
+   "high"
+  ],
+  [
+   "high",
+   "high_dial"
+  ],
+  [
+   "high_dial",
+   "plus_high"
+  ],
+  [
+   "plus_high",
+   "shot_c"
+  ],
+  [
+   "shot_c",
+   "minus_high"
+  ],
+  [
+   "minus_high",
+   "shot_d"
+  ],
+  [
+   "shot_d",
+   "shift_low"
+  ],
+  [
+   "shift_low",
+   "shift_high"
+  ],
+  [
+   "shift_high",
+   "fit"
+  ],
+  [
+   "fit",
+   "trust"
+  ],
+  [
+   "trust",
+   "good"
+  ],
+  [
+   "good",
+   "end"
+  ]
+ ],
+ "outputs": {
+  "defocus_m": "{fit.defocus_m}",
+  "trusted": "{trust.value}",
+  "scale": "{fit.scale}",
+  "across_m": "{fit.across_m}",
+  "quality": "{min(shift_low.quality, shift_high.quality)}"
+ },
+ "restore": [
+  "optics.beam_tilt",
+  "optics.focus"
+ ],
+ "max_seconds": 180
+}

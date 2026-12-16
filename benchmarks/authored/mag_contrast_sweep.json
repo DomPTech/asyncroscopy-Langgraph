@@ -1,0 +1,83 @@
+{
+  "name": "mag_contrast_sweep",
+  "description": "Takes one image at each of five magnifications from 20,000 to 200,000 and reports the contrast of each image. Restores the original magnification at the end.",
+  "edges": [
+    [
+      "start",
+      "begin"
+    ],
+    [
+      "begin",
+      "plan"
+    ],
+    [
+      "plan",
+      "set_mag"
+    ],
+    [
+      "set_mag",
+      "shot"
+    ],
+    [
+      "shot",
+      "score"
+    ],
+    {
+      "from": "score",
+      "max_visits": 5,
+      "otherwise": "results",
+      "to": "set_mag",
+      "when": "visits.score < 5"
+    },
+    [
+      "results",
+      "end"
+    ]
+  ],
+  "inputs": {},
+  "nodes": {
+    "begin": {
+      "read": "optics.magnification"
+    },
+    "plan": {
+      "step": "spread",
+      "with": {
+        "centre": 110000,
+        "count": 5,
+        "span": 180000
+      }
+    },
+    "results": {
+      "step": "column",
+      "with": {
+        "name": "contrast",
+        "rows": "{score.all}"
+      }
+    },
+    "score": {
+      "collect": true,
+      "step": "contrast",
+      "with": {
+        "image": "{shot.image}"
+      }
+    },
+    "set_mag": {
+      "act": "optics.magnification",
+      "with": {
+        "magnification": "{plan.values[visits.set_mag]}"
+      }
+    },
+    "shot": {
+      "act": "acquire.image",
+      "with": {
+        "size": 512
+      }
+    }
+  },
+  "outputs": {
+    "contrasts": "{results.value}"
+  },
+  "restore": [
+    "optics.magnification"
+  ]
+}
