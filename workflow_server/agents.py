@@ -66,6 +66,7 @@ class Model:
     def __init__(self, settings: AgentSettings) -> None:
         self.settings, self.secret = settings, os.environ.get(settings.key_env, "") if settings.key_env else ""
         self.native = not settings.url.rstrip("/").endswith("/v1")
+        self.anthropic = settings.url.rstrip("/") == "https://api.anthropic.com/v1"
         self.worker = ThreadPoolExecutor(1, "model")
         self.usage = {"model_calls": 0, "tokens_read": 0, "tokens_written": 0}
         self.counting = threading.Lock()
@@ -100,6 +101,10 @@ class Model:
 
     def _post(self, path: str, body: dict[str, Any], limit: float) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self.secret}"} if self.secret else {}
+        if self.anthropic:
+            headers["anthropic-version"] = "2023-06-01"
+            if self.settings.workspace:
+                headers["anthropic-workspace-id"] = self.settings.workspace
         got = httpx2.post(self.settings.url.rstrip("/") + path, json=body, headers=headers, timeout=limit)
         if got.status_code != 200:
             raise ScopeError(f"the model {body['model']} refused: {got.status_code} {got.text[:300]}")
@@ -136,7 +141,8 @@ class Model:
             if m.get("tool"):
                 one["tool_call_id"] = m["id"]
             sent.append(one)
-        answer = self._post("/chat/completions", {"model": name, "messages": sent, "tools": tools, "temperature": 0, "seed": 1}, limit)
+        options = {"max_tokens": 8192} if self.anthropic else {"temperature": 0, "seed": 1}
+        answer = self._post("/chat/completions", {"model": name, "messages": sent, "tools": tools, **options}, limit)
         used = answer.get("usage") or {}
         self.count(used.get("prompt_tokens"), used.get("completion_tokens"))
         got = answer["choices"][0]["message"]
