@@ -1,9 +1,3 @@
-"""The seven-stage factory of OUTLINE.md section 10, for workflows a model writes.
-
-A candidate is a library workflow: the model may only wire roles, steps and saved workflows, and no generated Python runs.
-Gather -> Author -> Validate -> Export/evaluate (development seeds) -> Repair or freeze -> Holdout (once) -> Record.
-The organisers' scorer runs the exported file in its own process; only development results go back to the author.
-"""
 import argparse
 import asyncio
 import json

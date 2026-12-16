@@ -48,4 +48,16 @@ def test_bad_arguments_and_refusals_go_back_to_the_model(library):
     model = ScriptedModel([("", [call("find_nodes", "{not json")]), ScopeError("refused"), ("Done.", [])])
     talk = anyio.run(Author(model, serving.make_server(library, quiet, open_scope=BenchScope)).write, "Anything.")
     assert talk["calls"][0]["reply"] == broken and model.seen[-1][-1] == {"role": "user", "content": broken}
-    assert talk["report"] == "Done."
+    assert talk["report"] == "Done." and talk["stopped"] == "answered"
+
+
+def test_a_model_still_calling_tools_after_the_last_turn_stops_at_the_step_limit(library):
+    model = ScriptedModel([("Looking.", [call("find_nodes", {"query": "focus"}, n)]) for n in range(2)])
+    talk = anyio.run(Author(model, serving.make_server(library, quiet, open_scope=BenchScope), turns=2).write, "Anything.")
+    assert talk["stopped"] == "step limit" and len(talk["calls"]) == 2 and not model.turns
+
+
+def test_three_refusals_stop_the_conversation(library):
+    model = ScriptedModel([ScopeError("refused")] * 3)
+    talk = anyio.run(Author(model, serving.make_server(library, quiet, open_scope=BenchScope)).write, "Anything.")
+    assert talk["stopped"] == "refused" and talk["calls"] == []

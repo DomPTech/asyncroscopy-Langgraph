@@ -29,6 +29,7 @@ class Conversation(TypedDict):
     seconds: float
     calls: list[ToolCall]
     report: str
+    stopped: str 
     messages: list[Message]
     usage: dict[str, int]
 
@@ -44,9 +45,13 @@ def reply_text(result: Any) -> str:
 class Author:
     """Give a model a task in plain words and the server's tools, and let it search, draft, run and repair until it reports.
 
-    server is the workflow server itself (a FastMCP object, in this process) or its address. Override show to log elsewhere."""
+    server is the workflow server itself (a FastMCP object, in this process) or its address. turns caps the model calls.
+    The conversation's stopped says why it ended; on "step limit" the report is the model's last words, not a finished report.
+    Override show to log elsewhere."""
 
     def __init__(self, model: Model, server: FastMCP | str, turns: int = 30, reply_limit: int = 12000, refusals: int = 3) -> None:
+        if turns < 1:
+            raise ValueError("turns must be at least 1")
         self.model, self.server, self.turns, self.reply_limit, self.refusals = model, server, turns, reply_limit, refusals
 
     def show(self, line: str) -> None:
@@ -57,7 +62,7 @@ class Author:
         before = dict(getattr(self.model, "usage", {}))
         messages: list[Message] = [{"role": "system", "content": rules}, {"role": "user", "content": task}]
         calls: list[ToolCall] = []
-        refused, report = 0, ""
+        refused, report, stopped = 0, "", "step limit"
         async with Client(self.server) as client:
             tools = [tool_schema(tool) for tool in await client.list_tools()]
             for turn in range(1, self.turns + 1):
@@ -67,6 +72,7 @@ class Author:
                     refused += 1
                     self.show(f"[{turn}] the model refused: {str(problem)[:300]}")
                     if refused >= self.refusals:
+                        stopped = "refused"
                         break
                     messages.append({"role": "user", "content": broken})
                     continue
@@ -75,6 +81,7 @@ class Author:
                     report = text
                     self.show(f"[{turn}] {text}")
                 if not asked:
+                    stopped = "answered"
                     break
                 for call in asked:
                     args: dict[str, Any] = {}
@@ -88,5 +95,7 @@ class Author:
                     self.show(f"[{turn}] {call['name']} {json.dumps(args)[:300]}\n    -> {reply[:300]}")
                     calls.append({"turn": turn, "tool": call["name"], "arguments": args, "reply": reply})
                     messages.append({"role": "tool", "tool": call["name"], "id": call["id"], "content": reply[:self.reply_limit]})
+        if stopped == "step limit":
+            self.show(f"step limit: the model was still calling tools after {self.turns} turns")
         usage = {key: self.model.usage[key] - before[key] for key in before}  # empty for a model that does not count
-        return {"model": name, "task": task, "seconds": round(time.time() - started, 1), "calls": calls, "report": report, "messages": messages, "usage": usage}
+        return {"model": name, "task": task, "seconds": round(time.time() - started, 1), "calls": calls, "report": report, "stopped": stopped, "messages": messages, "usage": usage}
