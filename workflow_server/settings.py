@@ -12,7 +12,7 @@ name_rule = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 default_port = 8006
 tops = {"app", "mcp", "library", "microscope", "servers", "agent", "search"}
 keys = {"mcp": {"name", "http_host", "http_port", "allow_network"}, "library": {"database"},
-        "agent": {"url", "model", "key_env", "max_turns", "timeout_s", "context"}, "search": {"url", "model"}}
+        "agent": {"url", "model", "key_env", "workspace", "max_turns", "timeout_s", "context"}, "search": {"url", "model"}}
 server_keys = {"url", "autoscript", "token_env", "device", "enabled", "exclude"}
 
 
@@ -41,6 +41,7 @@ class AgentSettings:
     max_turns: int = 12
     timeout_s: float = 300.0
     context: int = 32768
+    workspace: str = ""
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,7 @@ def from_raw(raw: Any) -> Settings:
     if extra:
         problems.append(f"unknown keys {', '.join(map(str, extra))}; a config has {', '.join(sorted(tops))}")
     mcp, library, agent, search = (section(raw, name, problems) for name in ("mcp", "library", "agent", "search"))
-    for where, given_section, names in (("mcp", mcp, ("name", "http_host")), ("library", library, ("database",)), ("agent", agent, ("url", "model", "key_env")),
+    for where, given_section, names in (("mcp", mcp, ("name", "http_host")), ("library", library, ("database",)), ("agent", agent, ("url", "model", "key_env", "workspace")),
                                         ("search", search, ("url", "model"))):
         for key in names:
             if key in given_section and not isinstance(given_section[key], str):
