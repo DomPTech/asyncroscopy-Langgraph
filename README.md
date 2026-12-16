@@ -125,7 +125,13 @@ Do not edit the files in `skills/`. Change the workflow or the source and export
 
 ## Notebooks
 
-`notebooks/` goes end to end for the challenge tasks, one notebook per task: `01_tem_autofocus`, `02_eucentric_height`, `03_center_c2_aperture`, `04_find_particles` and `05_raster_count`. In each, a model (Ollama, as in the Angstrom setup, or any OpenAI-compatible API with a key) gets the task in plain words and only the workflow server's tools, writes and runs the workflow, and the organisers' scorer scores the exported skill file on the EDMORE twin. The task's own shipped workflow is taken out of the notebook's library first, so the model has to build it. Each notebook saves a record to `outputs/notebooks/`.
+`notebooks/` goes end to end for the challenge tasks, one notebook per task: `01_tem_autofocus`, `02_eucentric_height`, `03_center_c2_aperture`, `04_find_particles` and `05_raster_count`.
+
+The notebook removes the target workflow and its callers from a temporary library. The model can search, read and draft. The notebook runs the exported Python file on the local EDMORE TEM twin using the organizers’ seed setup and checks. This changes simulated specimen, stage and optical settings.
+
+A verified pass requires error-free execution and passing measurements on every development seed. Alignment tasks also need at least one start outside tolerance. A failed candidate gets one repair on the same seeds. The notebook shows the graph changes and freezes only passing bytes under `outputs/notebooks/<run>/frozen/`. This is a development result. Holdout seeds remain separate.
+
+Each run writes `record.json` with exactly five fields. `task` names the skill. `execution_success` describes runtime completion of the final candidate. `initial_values` stores the starting measurements or requested parameters by attempt and seed. `repair_used` tracks whether repair was attempted. `scientific_reasoning` gives the measured results, failure reasons and verdict by attempt.
 
 Choose the model in the first code cell. Set `TWIN_AUTOSCRIPT` (default `127.0.0.1:7524`) and `MLM3_CHALLENGES` (default `../../MLM3_Challenges`) before you start Jupyter, or edit the same cell.
 
