@@ -221,7 +221,7 @@ def reply(record: Live, runner: RunQueue | None = None, wait_s: float = 0.0) -> 
         out["lesson"] = record["lesson"]
     if state == RunStatus.FAILED:
         out["last_steps"] = [brief_step(entry) for entry in trace[-3:]]
-    out["next"] = {RunStatus.DONE: "finished. Tell the user the outputs, and any setting in left_changed",
+    out["next"] = {RunStatus.DONE: "Execution finished. Report outputs and left_changed. Scientific accuracy and benchmark results remain unverified.",
                    RunStatus.FAILED: "read error and last_steps. Fix the inputs, or patch the workflow with draft_workflow and say in reason what was wrong. Then run it again",
                    RunStatus.STOPPED: "it was stopped. Do not start it again unless the user asks",
                    RunStatus.REFUSED: "nothing was run. Tell the user the error"}.get(state, "")
