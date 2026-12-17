@@ -16,8 +16,10 @@ from langgraph.graph.state import CompiledStateGraph
 
 from ..core import steps as step_module
 from ..core.expressions import expressions_in, fill, is_expression, parse, references
+from ..core.image_nodes import ImagingScope
 from ..core.particle_scope import SurveyRunner, scope_for_workflow, survey_ports
 from ..core.roles import Rule, ScopeError, ValueType, check_args, check_value, roles, types
+from ..core.scope import DirectScope
 from ..core.walk_workflow import END as LAST
 from ..core.walk_workflow import START as FIRST
 from ..core.walk_workflow import (
@@ -885,6 +887,10 @@ def run(
         raise ScopeError(problem)
     run_id = run_id or uuid.uuid4().hex[:12]
     scope = scope_for_workflow(scope, workflow)
+    if type(scope) is DirectScope and any(w.name == "find_particles" for w in workflow.tree()):
+        imaging = ImagingScope(scope.m)
+        imaging.stop_flag, imaging.lock, imaging.calls = scope.stop_flag, scope.lock, scope.calls
+        scope = imaging
     limit = float(max_seconds or workflow.spec.get("max_seconds") or 600)
     job = Job(scope, limit, on_event, model, remember, run_id)
     with event_log.during(run_id=run_id) as used:

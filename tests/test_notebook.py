@@ -113,12 +113,10 @@ def test_notebook_one_repair(monkeypatch, tmp_path, task, choice, capsys):
             "outputs": {"value": "{calc.value}"},
         }
         if task == "find_particles":
-            assert f"find_particles workflow in {choice or 'TEM_STEM'} mode" in calls[-1]
-            spec["nodes"]["calc"] = {
-                "workflow": task,
-                "with": {"smallest_m": 1e-8, "largest_m": 3e-8, "aspect_low": len(calls)},
-            }
-            spec["outputs"] = {"found": "{calc.found}", "count": "{calc.count}"}
+            mode = choice or "TEM_STEM"
+            assert f"Design a reusable {mode} workflow" in calls[-1]
+            assert "existing find_particles" not in calls[-1]
+            spec = imaging_graph(mode, len(calls)) if mode == "TEM" else segmentation_graph(len(calls))
         args = {"action": "patch" if len(calls) > 1 else "create", "name": spec["name"], "spec": spec}
         return "", [{"name": "draft_workflow", "id": "1", "args": args}]
 
@@ -142,6 +140,12 @@ def test_notebook_one_repair(monkeypatch, tmp_path, task, choice, capsys):
         assert saved["proven"] and saved["admitted"] == ["agent_" + task]
     assert saved["execution_success"] and saved["repair_used"] == (task != "tem_autofocus")
     if task == "find_particles":
+        for label in ("initial", "revision"):
+            evidence = json.loads((env["folder"] / (label + ".json")).read_text())
+            assert evidence["calls"][0]["tool"] == "draft_workflow"
+            assert "size_particles" not in evidence["tools"]
+        assert b"def size_particles(" not in candidates[-1]
+        assert b"def camera_particles(" not in candidates[-1]
         assert all("Seed 1 |" not in prompt and "references. F1" not in prompt for prompt in calls)
     assert len(candidates) == len(calls) == (1 if task == "tem_autofocus" else 2)
     assert (env["folder"] / "frozen" / f"{task}.py").read_bytes() == candidates[-1]
@@ -288,3 +292,204 @@ def test_a_correction_with_the_wrong_sign_is_named():
     assert not within and "wrong sign" in reason
     reason, _, _ = explain("eucentric_height", {"start_um": 14.8}, {"end_um": 20.0})
     assert "wrong sign" not in reason
+
+
+def imaging_graph(mode, level=1):
+    """Small synthetic model response for the notebook harness only."""
+    nodes, restore = {}, []
+    if mode != "STEM":
+        nodes["zoom"] = {
+            "act": "optics.magnification",
+            "with": {"magnification": "{0.001/inputs.smallest_m}"},
+        }
+        nodes["cam"] = {"act": "acquire.image", "with": {"size": 512, "exposure_s": 0.2}}
+        restore.append("optics.magnification")
+    if mode != "TEM":
+        nodes["scan"] = {
+            "act": "acquire.scan",
+            "with": {"size": 512, "dwell_s": 1e-6, "fov_m": "{6e-6 + inputs.largest_m}"},
+        }
+        restore.append("optics.fov")
+    source = "cam" if mode == "TEM" else "scan"
+    img = "{" + source + ".image}"
+    if mode == "TEM_STEM":
+        nodes["combine"] = {"step": "image_math", "with": {"a": img, "b": "{cam.image}", "operation": "add"}}
+        img = "{combine.image}"
+    nodes["mask"] = {"step": "threshold", "with": {"image": img, "level": level}}
+    nodes["ids"] = {"step": "components", "with": {"mask": "{mask.mask}"}}
+    nodes["props"] = {
+        "step": "region_properties",
+        "with": {"labels": "{ids.labels}", "pixel_m": "{" + source + ".pixel_m}"},
+    }
+    nodes["filter"] = {
+        "step": "keep",
+        "with": {
+            "found": "{props.found}",
+            "ranges": {
+                "diameter_m": ["{inputs.smallest_m}", "{inputs.largest_m}"],
+                "aspect": ["{inputs.aspect_low}", "{inputs.aspect_high}"],
+            },
+        },
+    }
+    nodes["place"] = {"step": "to_stage", "with": {"tiles": ["{filter.found}"], "centres": [[0, 0]]}}
+    return dict(
+        name="find_particles",
+        description="Synthetic graph for authoring tests.",
+        inputs={k: {"type": "number"} for k in ("smallest_m", "largest_m", "aspect_low", "aspect_high")},
+        nodes=nodes,
+        restore=restore,
+        edges=[list(x) for x in zip(["start", *nodes], [*nodes, "end"])],
+        outputs={"found": "{place.found}", "count": "{place.count}"},
+    )
+
+
+def test_design_tools_exclude_reference_and_reject_shortcuts():
+    from workflow_server.authoring.particle_design import DesignLibrary
+
+    lib = DesignLibrary("STEM")
+    assert not lib.all()
+    assert (
+        not {
+            "particles",
+            "size_particles",
+            "size_survey_particles",
+            "acquire.tem_particles",
+            "find_particles",
+            "acquire.image",
+            "optics.magnification",
+        }
+        & lib.catalog().keys()
+    )
+    spec = imaging_graph("STEM")
+    lib.validate(spec)
+    for shortcut in (
+        {"workflow": "find_particles"},
+        {"step": "size_particles"},
+        {"act": "acquire.tem_particles"},
+        {"tool": "foreign"},
+        {"agent": "delegate"},
+    ):
+        with pytest.raises(ValueError, match="Unavailable"):
+            lib.validate({**spec, "nodes": {**spec["nodes"], "shortcut": shortcut}})
+    with pytest.raises(ValueError, match="pixels"):
+        lib.validate({**spec, "outputs": {"found": [], "count": 0}})
+    spec["nodes"]["scan"]["with"]["fov_m"] = 5e-6
+    spec["nodes"]["unused"] = {"step": "calculate", "with": {"value": "{inputs.smallest_m}"}}
+    with pytest.raises(ValueError, match="Plan acquisition"):
+        lib.validate(spec)
+    lib.close()
+
+
+def test_image_operations_measure_two_regions():
+    import numpy as np
+
+    from workflow_server.core import image_nodes as ops
+
+    a = np.zeros((50, 50))
+    a[4:14, 4:14] = 4
+    a[22:32, 22:42] = 8
+    cut = ops.image_stat(a, "percentile", 50)["value"]
+    mask = ops.threshold(a, cut, "above")["mask"]
+    labels = ops.components(mask, 1)["labels"]
+    parts = ops.watershed(a, labels, mask, True)["labels"]
+    result = ops.region_properties(parts, 1e-9, 1)
+    assert [r["area_px"] for r in result["found"]] == [100, 200]
+    assert [r["aspect"] for r in result["found"]] == pytest.approx([1, 2])
+
+
+def test_particle_graph_can_be_staged_without_exposing_incomplete_workflows():
+    from fastmcp import Client
+
+    from workflow_server.authoring.particle_design import DesignLibrary, design_server
+
+    lib = DesignLibrary("STEM")
+    spec = imaging_graph("STEM")
+    name = spec["name"]
+
+    async def draft():
+        async with Client(design_server(lib, name)) as client:
+            nodes = list(spec.pop("nodes").items())
+            for part in (nodes[:2], nodes[2:]):
+                await client.call_tool("draft_workflow", {"action": "stage", "spec": {"nodes": dict(part)}})
+                assert not lib.latest(name)
+            await client.call_tool("draft_workflow", {"action": "save", "spec": spec})
+            assert lib.spec(name)["nodes"] == dict(nodes)
+            await client.call_tool("draft_workflow", {"action": "patch", "spec": {"description": "Revised."}})
+            assert lib.spec(name)["description"] == "Revised."
+
+    asyncio.run(draft())
+    lib.close()
+
+
+def test_claude_truncation_does_not_look_like_a_completed_workflow(monkeypatch):
+    from workflow_server.core.roles import ScopeError
+
+    model = Model(from_raw({"agent": {"url": "https://api.anthropic.com/v1", "model": "test"}}).agent)
+
+    def post(path, body, limit):
+        assert body["max_tokens"] == 8192
+        return {"choices": [{"finish_reason": "length", "message": {"content": ""}}]}
+
+    monkeypatch.setattr(model, "_post", post)
+    with pytest.raises(ScopeError, match="token limit"):
+        model.chat("test", [], [], 1)
+
+
+def segmentation_graph(level=1):
+    nodes = imaging_graph("STEM", level)["nodes"]
+    return dict(
+        name="find_particles", nodes={"mask": nodes["mask"], "ids": nodes["ids"], "measure": nodes["props"]}
+    )
+
+
+@pytest.mark.parametrize("mode", ["TEM_STEM", "STEM"])
+def test_particle_positioning_is_fixed_during_segmentation(mode):
+    from workflow_server.authoring.particle_design import design_library, design_request
+
+    lib = design_library(mode, {}, None)
+    assert not lib.all()
+    assert "Author only the segmentation" in design_request(lib, "find_particles")
+    assert not {"stage.move", "to_stage", "movement_factor", "size_survey_particles"} & lib.catalog().keys()
+    original = lib.compose("find_particles", segmentation_graph())
+    revised = lib.compose("find_particles", segmentation_graph(5))
+    for node in ("scan", "register", "diameters", "place", "pick"):
+        assert original["nodes"][node] == revised["nodes"][node]
+    assert original["nodes"]["scan"]["with"]["survey_mode"] == mode
+    assert "particle_diameters" not in lib.catalog()
+    assert original["nodes"]["place"]["with"]["tiles"] == ["{diameters.found}"]
+    lib.validate(original)
+    altered = lib.compose("find_particles", segmentation_graph())
+    altered["nodes"]["diameters"]["with"]["least_aspect"] = 4
+    with pytest.raises(ValueError, match="Only segmentation"):
+        lib.validate(altered)
+    revised["nodes"]["place"]["with"]["centres"] = [[0, 0]]
+    with pytest.raises(ValueError, match="Only segmentation"):
+        lib.validate(revised)
+    fragment = segmentation_graph()
+    fragment["nodes"]["move"] = {"act": "stage.move"}
+    with pytest.raises(ValueError, match="segmentation steps"):
+        lib.compose("find_particles", fragment)
+    lib.close()
+
+
+@pytest.mark.parametrize(
+    "aspect, lower, expected",
+    [
+        (1.0, 1, 12.0),
+        (1.5, 3, 12.0),
+        (2.0, 3, (1.5 * 6**3 * 3) ** (1 / 3)),
+        (4.0, 3, (1.5 * 6**3 * 4) ** (1 / 3)),
+    ],
+)
+def test_particle_diameter_preserves_geometry_and_original_measurement(aspect, lower, expected):
+    from workflow_server.core.image_nodes import particle_diameters
+
+    row = dict(area_px=int(36 * aspect), diameter_m=24e-9, x_m=1e-7, y_m=-5e-8, aspect=aspect)
+    result = particle_diameters([row], 2e-9, lower)
+    assert result["count"] == 1
+    measured = result["found"][0]
+    assert measured["diameter_m"] == pytest.approx(expected * 2e-9, abs=1e-18)
+    assert measured["area_diameter_m"] == row["diameter_m"] == 24e-9
+    assert "area_diameter_m" not in row
+    assert all(measured[key] == row[key] for key in ("x_m", "y_m", "area_px", "aspect"))
+    assert particle_diameters([], 2e-9, lower) == {"found": [], "count": 0}

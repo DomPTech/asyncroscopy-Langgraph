@@ -88,11 +88,26 @@ def test_particle_support_is_isolated(skills):
     for task in Task:
         source = (skills / f"{task}.py").read_text(encoding="utf-8")
         particle = task == Task.FIND_PARTICLES
-        for module in ("particle_scope", "particle_survey", "tem_camera"):
+        for module in ("image_nodes", "particle_survey"):
             assert (f"workflow_server/{module}.py" in manifest[task]["sources"]) == particle
-        for helper in ("movement_factor", "camera_particles", "scan_metadata", "register_views"):
+        for helper in ("region_properties", "register_images", "register_views"):
             assert (f"def {helper}(" in source) == particle
-        assert ("acquire.tem_particles" in source) == particle
+        if not particle:
+            assert "acquire.tem_particles" not in source
+        if particle:
+            # SurveyScope shares the camera role declaration but has no camera-only detector.
+            skill = load(skills / f"{task}.py")
+            graph = skill.WORKFLOWS["find_particles"]
+            assert not any(
+                n.get("act") in ("stage.move", "acquire.tem_particles") for n in graph["nodes"].values()
+            )
+            assert graph["nodes"]["register"]["step"] == "movement_factor"
+            assert graph["nodes"]["place"]["step"] == "to_stage"
+            assert graph["nodes"]["measure"]["step"] == "region_properties"
+            assert "def size_survey_particles(" not in source
+            assert "def size_particles(" not in source
+            assert "def camera_particles(" not in source
+            assert manifest[task]["workflow"] == "find_particles"
 
 
 def test_workflows_with_agents_are_not_exported() -> None:
@@ -131,7 +146,7 @@ sys.meta_path.insert(0, Block())
 import pytest
 import fake_autoscript
 fake_autoscript.install(pytest.MonkeyPatch())
-spec = importlib.util.spec_from_file_location('skill', {str(skills / "find_particles.py")!r})
+spec = importlib.util.spec_from_file_location('skill', {str(Path(__file__).parents[1] / "references/find_particles_reference.py")!r})
 skill = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(skill)
 m = fake_autoscript.FakeMicroscope(5)
@@ -167,8 +182,6 @@ def test_a_skill_makes_the_same_calls_as_the_library(
     library = workbench()
     graph_scope = FakeMicroscope(7)
     inputs = boundary.inputs(PARAMS.get(task, {}))
-    if task == Task.FIND_PARTICLES:
-        inputs["mode"] = "TEM_STEM"
     record = library.workflow(boundary.workflow).run(DirectScope(graph_scope), inputs)
     library.close()
     file_scope = FakeMicroscope(7)
@@ -282,7 +295,7 @@ def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatc
     from fake_autoscript import Frame
 
     install(monkeypatch)
-    skill = load(skills / "find_particles.py")
+    skill = load(Path(__file__).parents[1] / "references/find_particles_reference.py")
     microscope = FakeMicroscope(12)
     pitch = 6.18e-6 / 2048
     signal = np.random.default_rng(40).uniform(200, 500, (256, 256))
@@ -315,3 +328,12 @@ def test_any_workflow_that_uses_a_particle_step_exports_the_particle_modules() -
     plain = {"w": {"nodes": {"sum": {"step": "calculate", "with": {"value": 1}}}}}
     moved = {"w": {"nodes": {"move": {"step": "movement_factor", "with": {}}}}}
     assert not uses_particle_modules(plain) and uses_particle_modules(moved)
+
+
+def test_preserved_particle_reference_matches_its_graph():
+    source, report = assemble(Task.FIND_PARTICLES, workflow_name="find_particles_reference")
+    reference = Path(__file__).parents[1] / "references" / "find_particles_reference.py"
+    assert reference.read_text(encoding="utf-8") == source
+    assert report.workflow == "find_particles_reference"
+    assert load(reference).SKILL["name"] == "find_particles_reference"
+    assert "def size_survey_particles(" in source

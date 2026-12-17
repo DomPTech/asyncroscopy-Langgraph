@@ -252,6 +252,8 @@ class Model:
             {"model": name, "messages": sent, "tools": tools, **options},
             limit,
         )
+        if got["choices"][0].get("finish_reason") == "length":
+            raise ScopeError("Response reached the token limit. Split the draft into smaller tool calls.")
         said, used = got["choices"][0]["message"], got.get("usage") or {}
         calls = [
             {"id": call["id"], "name": call["function"]["name"], "args": call["function"]["arguments"]}

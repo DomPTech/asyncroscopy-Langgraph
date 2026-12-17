@@ -92,11 +92,11 @@ def test_notebook_choice_survives_export(mode):
     from workflow_server.authoring.notebook import select_particle_mode
     from workflow_server.export.export import assemble
 
-    lib = Drafts(Library(":memory:"))
+    lib = Drafts(Library(":memory:"), shipped=True)
     try:
         select_particle_mode(lib, mode)
-        source, _ = assemble("find_particles", lib)
-        spec = lib.spec("find_particles")
+        source, _ = assemble("find_particles", lib, "find_particles_reference")
+        spec = lib.spec("find_particles_reference")
         assert spec["inputs"]["mode"]["choices"] == [mode]
         assert 'inputs["mode"] = "TEM_STEM"' not in source
         actions = [n.get("act") for n in spec["nodes"].values()]
@@ -119,18 +119,21 @@ def test_four_input_wrapper_preserves_choice():
     from workflow_server.authoring.notebook import select_particle_mode
     from workflow_server.export.export import assemble
 
-    lib = Drafts(Library(":memory:"))
+    lib = Drafts(Library(":memory:"), shipped=True)
     try:
         select_particle_mode(lib, "TEM")
         keys = ["smallest_m", "largest_m", "aspect_low", "aspect_high"]
-        inner = lib.spec("find_particles")
+        inner = lib.spec("find_particles_reference")
         lib.create(
             dict(
                 name="agent_find_particles",
                 description="Camera-only wrapper",
                 inputs={k: inner["inputs"][k] for k in keys},
                 nodes={
-                    "measure": {"workflow": "find_particles", "with": {k: "{inputs." + k + "}" for k in keys}}
+                    "measure": {
+                        "workflow": "find_particles_reference",
+                        "with": {k: "{inputs." + k + "}" for k in keys},
+                    }
                 },
                 edges=[["start", "measure"], ["measure", "end"]],
                 outputs={"found": "{measure.found}", "count": "{measure.count}"},

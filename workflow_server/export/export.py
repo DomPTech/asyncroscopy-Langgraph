@@ -127,7 +127,7 @@ def import_roots(node: ast.Import | ast.ImportFrom) -> list[str]:
     return [(node.module or "").split(".")[0]]
 
 
-def flatten(name: str) -> ModulePart:
+def flatten(name: str, omit: tuple[str, ...] = ()) -> ModulePart:
     """One module's source with its relative imports and dropped functions left out."""
     text = (PACKAGE / f"{name}.py").read_text(encoding="utf-8")
     tree = ast.parse(text)
@@ -141,7 +141,7 @@ def flatten(name: str) -> ModulePart:
                 raise ValueError(
                     f"{name}.py: write relative imports as 'from .module import name', without 'as'"
                 )
-            needs += [alias.name for alias in node.names]
+            needs += [alias.name for alias in node.names if alias.name not in omit]
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             bad = [root for root in import_roots(node) if root not in ALLOWED_IMPORTS]
             if bad:
@@ -149,7 +149,10 @@ def flatten(name: str) -> ModulePart:
             imports.append(ast.unparse(node))
         elif index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             continue
-        elif not (isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in DROPPED.get(name, ())):
+        elif not (
+            isinstance(node, (ast.FunctionDef, ast.ClassDef))
+            and (node.name in DROPPED.get(name, ()) or node.name in omit)
+        ):
             first = min([node.lineno, *(one.lineno for one in getattr(node, "decorator_list", []))])
             keep.append("\n".join(lines[first - 1 : node.end_lineno]))
     body = "\n\n\n".join(keep)
@@ -196,7 +199,7 @@ def uses_particle_modules(specs: dict[str, dict[str, Any]]) -> bool:
     for spec in specs.values():
         for node in (spec.get("nodes") or {}).values():
             step = step_module.steps.get(node.get("step", ""))
-            if step and step.work.__module__.rsplit(".", 1)[-1] in PARTICLE_MODULES:
+            if step and step.work.__module__.rsplit(".", 1)[-1] in (*PARTICLE_MODULES, "image_nodes"):
                 return True
             if node.get("act") == "acquire.tem_particles" or survey_ports(node):
                 return True
@@ -266,10 +269,10 @@ def file_header(task: Task, workflow: str, workflow_hash: str, sources: dict[str
     )
 
 
-def run_function(boundary: TaskBoundary, particle: bool, paired: bool) -> str:
+def run_function(boundary: TaskBoundary, particle: bool, paired: bool, imaging: str = "") -> str:
     """The skill's run function, which the scorer calls."""
-    runner = "run_particle_spec" if particle else "run_spec"
-    adapter = "ParticleScope" if particle else "DirectScope"
+    runner = "run_particle_spec" if particle and imaging != "ImagingScope" else "run_spec"
+    adapter = imaging or ("ParticleScope" if particle else "DirectScope")
     survey_default = '    inputs["mode"] = "TEM_STEM"\n' if paired else ""
     return (
         "def run(microscope: Any, **params: Any) -> dict[str, Any]:\n"
@@ -298,11 +301,33 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
     boundary = replace(TASKS[task], workflow=workflow_name) if workflow_name else TASKS[task]
     workflow, specs, workflow_hash = read_workflow(boundary.workflow, library)
     particle = uses_particle_modules(specs)
-    parts = [flatten(name) for name in (MODULES + PARTICLE_MODULES if particle else MODULES)]
+    modules = MODULES + PARTICLE_MODULES if particle else MODULES
+    imaging = ""
+    omit = ()
+    design = getattr(library, "independent_imaging", False)
+    if design:
+        library.validate(specs[boundary.workflow])
+    if design or any(
+        n.get("step") in step_module.steps
+        and step_module.steps[n["step"]].work.__module__.endswith(".image_nodes")
+        for spec in specs.values()
+        for n in spec["nodes"].values()
+    ):
+        survey = any(survey_ports(n) for spec in specs.values() for n in spec["nodes"].values())
+        omit = ("particles", "size_particles", "size_survey_particles", "grow_survey_particles")
+        if survey:
+            imaging = "SurveyScope"
+            modules = MODULES + ("particle_survey", "particle_scope", "image_nodes")
+            omit += ("ParticleScope", "camera_particles")
+        else:
+            imaging = "ImagingScope"
+            modules = MODULES + ("particle_survey", "image_nodes")
+            omit += ("survey_geometry", "movement_factor")
+    parts = [flatten(name, omit) for name in modules]
     mode = specs[boundary.workflow].get("inputs", {}).get("mode", {})
     paired = (
         particle
-        and boundary.workflow == "find_particles"
+        and boundary.workflow == "find_particles_reference"
         and set(mode.get("choices", [])) == {"TEM_STEM", "STEM"}
     )
     functions = list(dict.fromkeys([*boundary.helpers, boundary.inputs, boundary.result]))
@@ -319,6 +344,8 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
         "workflow": boundary.workflow,
         "workflow_hash": workflow_hash,
     }
+    if boundary.workflow == "find_particles_reference":
+        skill.update(name=boundary.workflow, description=specs[boundary.workflow]["description"])
     sources = source_hashes(parts)
     chunks = [file_header(task, boundary.workflow, workflow_hash, sources), "\n".join(imports)]
     chunks += [f"# ---- workflow_server/{part.name}.py ----\n\n{part.body}" for part in parts]
@@ -326,10 +353,10 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
         f"# ---- the workflow ----\n\nWORKFLOW = {boundary.workflow!r}\nWORKFLOWS = json.loads({json.dumps(specs, sort_keys=True)!r})"
     )
     chunks.append(f"# ---- workflow_server/challenge.py ----\n\n{edges}")
-    chunks.append(f"SKILL = {skill!r}\n\n\n" + run_function(boundary, particle, paired))
+    chunks.append(f"SKILL = {skill!r}\n\n\n" + run_function(boundary, particle, paired, imaging))
     if (
         task == Task.FIND_PARTICLES
-        and boundary.workflow == "find_particles"
+        and boundary.workflow == "find_particles_reference"
         and "reference" in workflow.inputs
     ):
         chunks.append(PARTICLE_FUNCTIONS)

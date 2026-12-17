@@ -13,6 +13,7 @@ from workflow_server.core.steps import steps
 names = [
     "calibrate_stage",
     "find_particles",
+    "find_particles_reference",
     "focus_sweep",
     "map_region",
     "particle_spectra",
@@ -196,7 +197,7 @@ def test_a_count_over_several_tiles_counts_each_particle_once(shipped):
 
 def test_a_pixel_that_is_too_large_is_refused_before_anything_moves(shipped):
     scope = WanderingScope(scattered(5, 1e-6))
-    record = shipped.workflow("find_particles").run(
+    record = shipped.workflow("find_particles_reference").run(
         scope, {"smallest_m": 1e-9, "largest_m": 5e-9, "size": 512}
     )
     assert record["status"] == "failed" and "one pixel would be too large" in record["error"]
@@ -351,7 +352,7 @@ def test_relative_particle_centres_follow_rotated_overlapping_scans(shipped):
     anchor = scope.read_at.copy()  # deliberately unrelated to the physical origin
     c, s = np.cos(scope.angle), np.sin(scope.angle)
     options = dict(smallest_m=15e-9, largest_m=60e-9, half_m=0.91e-6, size=512, turn=[[c, -s], [s, c]])
-    wf = shipped.workflow("find_particles")
+    wf = shipped.workflow("find_particles_reference")
     for axis, expected in [(None, None), ("x_m", 0.68), ("y_m", 0.91)]:
         if axis:
             scope.act("stage.move", **{axis: scope.read("stage.move")[axis] + 200e-9})
@@ -417,3 +418,94 @@ def test_tem_survey_recovers_rotation_and_centre():
     assert shift == pytest.approx([-34e-9, -48e-9], abs=2e-9)
     with pytest.raises(ValueError, match="Unreliable TEM/STEM"):
         align_survey(np.zeros_like(camera), scan, 2e-9, 2e-9)
+
+
+def test_survey_sizing_preserves_coarsely_sampled_images():
+    image = np.random.default_rng(7).normal(50, 2, (128, 128))
+    image[40:52, 70:82] += 80
+    args = dict(image=image, pixel_m=2e-9, smallest_m=10e-9, largest_m=40e-9, tone="bright", least_aspect=1)
+    expected = steps["size_particles"].run(dict(args, strength=5))
+    assert expected["count"] == 1
+    assert steps["size_survey_particles"].run(dict(args, strength=None)) == expected
+    assert steps["size_particles"].inputs["strength"]["default"] == 5
+
+
+def test_survey_sizing_recovers_textured_particles_and_respects_override():
+    y, x = np.indices((256, 256))
+    blank = np.random.default_rng(34).normal(50, 1, x.shape)
+    texture = (1 + np.cos(x * np.pi / 3)) * (1 + np.cos(y * np.pi / 3))
+    image = blank.copy()
+    for col, brightness in [(86, 12), (155, 4)]:
+        image += brightness * texture * ((x - col) ** 2 + (y - 128) ** 2 < 28**2)
+
+    def measure(frame, strength=None):
+        return steps["size_survey_particles"].run(
+            dict(
+                image=frame,
+                pixel_m=4e-11,
+                smallest_m=1e-9,
+                largest_m=4e-9,
+                tone="bright",
+                strength=strength,
+                least_aspect=1,
+            )
+        )
+
+    automatic = measure(image)
+    assert automatic == measure(image, 3)
+    assert automatic["count"] == 2
+    assert sorted(p["x"] * 256 for p in automatic["found"]) == pytest.approx([86.5, 155.5], abs=1)
+    assert measure(blank)["count"] == 0
+
+
+@pytest.mark.parametrize("tone", ["bright", "dark"])
+def test_survey_keeps_dim_neighbors_and_recovers_diameters(tone):
+    y, x = np.indices((256, 256))
+    image = np.random.default_rng(0).normal(50, 2, x.shape)
+    centers = range(34, 244, 62)
+    for col in centers:
+        for row in centers:
+            image += (2 if col == 96 else 23) * ((x - col) ** 2 + (y - row) ** 2 < 22**2)
+    result = steps["size_survey_particles"].run(
+        dict(
+            image=image if tone == "bright" else 100 - image,
+            pixel_m=4e-11,
+            smallest_m=1e-9,
+            largest_m=4e-9,
+            tone=tone,
+            strength=None,
+            least_aspect=1,
+        )
+    )
+    assert result["count"] == 16
+    for row in centers:
+        for col in centers:
+            near = [
+                p
+                for p in result["found"]
+                if abs(p["x"] * 256 - 0.5 - col) < 2 and abs(p["y"] * 256 - 0.5 - row) < 2
+            ]
+            assert len(near) == 1
+            assert near[0]["size_m"] * 1e9 == pytest.approx(1.76, abs=0.12)
+
+
+def test_survey_weak_bridge_does_not_hide_a_dim_neighbor():
+    # The smoothed gap joins at the growth threshold, above which two peaks remain.
+    y, x = np.indices((192, 192))
+    image = np.random.default_rng(7).normal(50, 2, x.shape)
+    for center, signal in [(58, 5), (119, 22)]:
+        image += signal * ((x - center) ** 2 + (y - 96) ** 2 < 25**2)
+    result = steps["size_survey_particles"].run(
+        dict(
+            image=image,
+            pixel_m=4e-11,
+            smallest_m=1e-9,
+            largest_m=4e-9,
+            tone="bright",
+            strength=None,
+            least_aspect=1,
+        )
+    )
+    assert result["count"] == 2
+    assert sorted(p["x"] * 192 for p in result["found"]) == pytest.approx([58.5, 119.5], abs=1)
+    assert all(abs(p["size_m"] * 1e9 - 2) < 0.1 for p in result["found"])

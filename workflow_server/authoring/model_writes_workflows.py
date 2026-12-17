@@ -180,7 +180,12 @@ class Author:
                     if refused >= self.refusals:
                         stopped = "refused"
                         break
-                    messages.append({"role": "user", "content": broken})
+                    retry = (
+                        "Use draft_workflow action stage for small fragments, then save."
+                        if "token limit" in str(problem) and "action stage" in task
+                        else broken
+                    )
+                    messages.append({"role": "user", "content": retry})
                     continue
                 except httpx2.HTTPError as problem:
                     why = str(problem) or type(problem).__name__

@@ -62,7 +62,7 @@ def scope_for_workflow(scope: Scope, workflow: Any) -> Scope:
     return view
 
 
-class ParticleScope(DirectScope):
+class SurveyScope(DirectScope):
     """Add survey acquisition only to the particle workflow."""
 
     def tem_survey(self) -> Values:
@@ -86,14 +86,20 @@ class ParticleScope(DirectScope):
         return result
 
     def _do(self, role: str, a: Values) -> Values:
-        """Carry out an act of role. acquire.tem_particles runs the camera survey."""
-        if role == "acquire.tem_particles":
-            self.enter("tem")
-            return camera_particles(self, **a)
         picture = super()._do(role, a)
         if role == "acquire.image":
             picture.update(exposure_s=a["exposure_s"], detector="BM_CETA")
         return picture
+
+
+class ParticleScope(SurveyScope):
+    """The preserved reference also supports its optional camera-only experiment."""
+
+    def _do(self, role: str, a: Values) -> Values:
+        if role == "acquire.tem_particles":
+            self._tem()
+            return camera_particles(self, **a)
+        return super()._do(role, a)
 
 
 def survey_ports(node: Spec) -> tuple[Rules, Rules] | None:
@@ -120,7 +126,7 @@ class SurveyRunner(Runner):
         if node.get("act") == "acquire.scan" and "survey_mode" in args:
             settings = dict(args)
             mode = settings.pop("survey_mode")
-            if mode == "TEM_STEM" and not isinstance(self.scope, ParticleScope):
+            if mode == "TEM_STEM" and not isinstance(self.scope, SurveyScope):
                 raise ScopeError("The paired TEM survey requires the EDMORE TEM adapter")
             survey = self.scope.tem_survey() if mode == "TEM_STEM" else {}
             scan = self.scope.act("acquire.scan", **settings)
