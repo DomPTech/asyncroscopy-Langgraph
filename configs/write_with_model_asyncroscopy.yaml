@@ -1,0 +1,10 @@
+# Library server for model-written workflows on the asyncroscopy digital twin, through its MCP roles.
+mcp: {name: workflow_server_asyncroscopy, http_host: 127.0.0.1, http_port: 8017}
+library: {database: outputs/authored/asyncroscopy.db}
+microscope: asyncroscopy_twin
+servers:
+  asyncroscopy_twin: {url: "http://127.0.0.1:8200/mcp"}
+app: ""
+agent: {model: gemma4:31b}
+search: {model: nomic-embed-text}
+# skills: {folder: agent_skills}  # .md skills served in this process; or {url: "http://127.0.0.1:8018/mcp"} for python -m agent_skills

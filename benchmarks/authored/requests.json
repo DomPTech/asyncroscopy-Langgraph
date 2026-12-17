@@ -1,7 +1,0 @@
-{
-  "mag_contrast_sweep": "Make a workflow that takes one image at each of five magnifications from 20000 to 200000 and reports the contrast of each image. At the end it must set the magnification back to what it was at the start. It must run without a language model. Save it, run it, and tell me the contrast values.",
-  "defocus_contrast_report": "Make a workflow that takes one image at each defocus of -2, -1, 0, 1 and 2 micrometres, reports the contrast of each image, and then sets the focus back to what it was. It must run without a language model. Save it, run it, and tell me the contrasts.",
-  "find_clean_exposure": "Make a workflow that finds a short exposure time that still gives a clean image. Start at 0.05 s and double the exposure until the grain of the image is below 0.06 or the exposure reaches 2 s. Report the exposure it chose and the grain. It must run without a language model. Save it, run it, and tell me the result.",
-  "measure_drift_6_images": "Make a workflow that takes six images two seconds apart without changing any setting, and reports how far the image drifted from the first to the last, in metres. It must run without a language model. Save it, run it, and tell me the drift.",
-  "tilt_shift_sweep": "Make a workflow that tilts the stage from -10 to +10 degrees in five steps, takes an image at each tilt, and reports how far each image has shifted compared with the one before it. At the end it must bring the tilt back to what it was at the start. It must run without a language model. Save it, run it, and tell me the shifts."
-}

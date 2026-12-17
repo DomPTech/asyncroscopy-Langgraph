@@ -8,20 +8,28 @@ version = "0.1.0"
 description = "A library of microscope skills: LangGraphs that agents write and that run without an LLM"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["langgraph>=1.2", "numpy>=1.26", "scipy>=1.11", "scikit-image>=0.24", "fastmcp>=4", "tifffile", "imageio", "httpx2", "pyyaml", "psutil"]
+dependencies = ["langgraph>=1.2", "numpy>=1.26", "scipy>=1.11", "scikit-image>=0.24", "fastmcp>=4", "tifffile", "imageio", "httpx2", "pyyaml"]
 
 [project.optional-dependencies]
 test = ["pytest"]
 gui = ["PySide6"]
-notebooks = ["jupyter", "matplotlib"]
+notebooks = ["ipykernel"]
 
 [project.scripts]
 workflow-server = "workflow_server.__main__:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["workflow_server"]
+packages = ["workflow_server", "agent_skills"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["twin: needs a running EDMORE TEM twin", "asyncroscopy: needs a running asyncroscopy MCP server", "gemma: needs Ollama with the Gemma model"]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["skills", "*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "W"]
+ignore = ["E402", "E501", "B008", "B018", "B904", "B905", "UP035", "UP042"]

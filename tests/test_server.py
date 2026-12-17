@@ -12,13 +12,24 @@ from conftest import BenchScope
 from fastmcp import Client
 
 from workflow_server import server as serving
-from workflow_server.library import Library
+from workflow_server.library.library import Drafts, Library
 from workflow_server.settings import from_raw
 
-port = 8296
+with socket.create_server(("127.0.0.1", 0)) as free:
+    port = free.getsockname()[1]
 quiet = from_raw({"search": {"url": "http://127.0.0.1:9", "model": "none"}})
 address = f"http://127.0.0.1:{port}/mcp"
-hidden_in_angstrom = {"endpoint_info", "action_space", "list_skills", "skills_for", "skill_text", "save_skill", "delete_skill", "switch_skill", "call_tool"}
+hidden_in_angstrom = {
+    "endpoint_info",
+    "action_space",
+    "list_skills",
+    "skills_for",
+    "skill_text",
+    "save_skill",
+    "delete_skill",
+    "switch_skill",
+    "call_tool",
+}
 
 
 class SlowScope(BenchScope):
@@ -52,6 +63,7 @@ class Bench:
         async def go():
             async with Client(address) as client:
                 return await client.call_tool(tool, arguments, raise_on_error=False)
+
         return anyio.run(go)
 
     def call(self, tool, **arguments):
@@ -63,8 +75,14 @@ class Bench:
 
 def listen(library, open_scope):
     made = serving.make_server(library, quiet, open_scope)
-    thread = threading.Thread(daemon=True, target=lambda: anyio.run(
-        lambda: made.run_http_async(host="127.0.0.1", port=port, show_banner=False, host_origin_protection="auto", sockets=[plug])))
+    thread = threading.Thread(
+        daemon=True,
+        target=lambda: anyio.run(
+            lambda: made.run_http_async(
+                host="127.0.0.1", port=port, show_banner=False, host_origin_protection="auto", sockets=[plug]
+            )
+        ),
+    )
     plug = socket.create_server(("127.0.0.1", port))
     thread.start()
     return made
@@ -73,7 +91,7 @@ def listen(library, open_scope):
 @pytest.fixture(scope="module")
 def line(tmp_path_factory):
     bench = Bench()
-    library = Library(tmp_path_factory.mktemp("server") / "library.db", seed=False)
+    library = Drafts(Library(tmp_path_factory.mktemp("server") / "library.db", seed=False))
     made = listen(library, bench.open)
     bench.server, bench.library = made, library
     yield bench
@@ -83,7 +101,9 @@ def line(tmp_path_factory):
 @pytest.fixture
 def bench(line, sweep):
     if not line.library.latest("contrast_sweep"):
-        assert line.call("draft_workflow", action="create", spec=json.dumps(sweep), reason="please focus")["ok"]
+        assert line.call("draft_workflow", action="create", spec=json.dumps(sweep), reason="please focus")[
+            "ok"
+        ]
     if line.scopes:
         line.scopes[-1].pause = 0.0
     return line
@@ -114,13 +134,17 @@ def test_a_stop_ends_a_run_and_puts_settings_back(bench):
     assert ended["state"] == "stopped" and ended["seconds"] < 3
     assert scope.state["optics.focus"]["defocus_m"] == before
     assert bench.library.run_record(started["run_id"])["status"] == "stopped"
-    assert bench.call("run_workflow", name="contrast_sweep", inputs={"count": 3}, wait_s=20)["state"] == "done"
+    assert (
+        bench.call("run_workflow", name="contrast_sweep", inputs={"count": 3}, wait_s=20)["state"] == "done"
+    )
 
 
 def test_two_runs_at_once_give_one_run(bench):
     bench.scopes[-1].pause = 0.05
     with ThreadPoolExecutor(2) as pool:
-        replies = list(pool.map(lambda _: bench.call("run_workflow", name="contrast_sweep", wait_s=20), range(2)))
+        replies = list(
+            pool.map(lambda _: bench.call("run_workflow", name="contrast_sweep", wait_s=20), range(2))
+        )
     assert sorted(reply["state"] for reply in replies) == ["done", "refused"]
     refused = next(reply for reply in replies if reply["state"] == "refused")
     done = next(reply for reply in replies if reply["state"] == "done")
@@ -130,21 +154,37 @@ def test_two_runs_at_once_give_one_run(bench):
 def test_mistakes_are_answers_and_not_errors(bench):
     bad = bench.call("draft_workflow", action="check", name="other", spec="{'nodes': 1}")
     assert not bad["ok"] and "not valid JSON" in bad["problems"][0]
-    bad = bench.call("draft_workflow", action="create", name="other", spec={"description": "x", "nodes": {"a": {"act": "acquire.picture"}}, "edges": []})
+    bad = bench.call(
+        "draft_workflow",
+        action="create",
+        name="other",
+        spec={"description": "x", "nodes": {"a": {"act": "acquire.picture"}}, "edges": []},
+    )
     assert "Did you mean" in bad["problems"][0]
     assert bench.call("run_workflow", name="nothing")["state"] == "refused"
-    assert "above its maximum" in bench.call("run_workflow", name="contrast_sweep", inputs={"count": 99})["problems"][0]
+    assert (
+        "above its maximum"
+        in bench.call("run_workflow", name="contrast_sweep", inputs={"count": 99})["problems"][0]
+    )
     assert "wait_s" in bench.call("run_workflow", name="contrast_sweep", wait_s="long")["problems"][0]
     assert "speed" in bench.call("run_workflow", name="contrast_sweep", speed=3)["problems"][0]
     assert "no run" in bench.call("workflow_status", run_id="x")["problems"][0]
     assert "no run" in bench.call("stop_workflow", run_id="x")["problems"][0]
+    wrong = bench.call("draft_workflow", action="create", name="other", nodes={}, edges=[])
+    assert (
+        "takes only action, name, spec" in wrong["next"] and "Put nodes, edges inside spec" in wrong["next"]
+    )
 
 
 def test_a_failed_run_says_where(bench):
     bench.scopes[-1].fail_on = "acquire.image"
     reply = bench.call("run_workflow", name="contrast_sweep", wait_s=20)
     bench.scopes[-1].fail_on = None
-    assert reply["state"] == "failed" and reply["at_node"] == "shot" and "broken on purpose" in reply["last_steps"][-1]["error"]
+    assert (
+        reply["state"] == "failed"
+        and reply["at_node"] == "shot"
+        and "broken on purpose" in reply["last_steps"][-1]["error"]
+    )
     assert len(json.dumps(reply)) < 3000
 
 
@@ -170,7 +210,9 @@ def test_angstrom_lets_its_agent_call_every_tool(bench):
     for name in set(tools) - {"endpoint_info", "set_connected_servers"}:
         assert agent_may_call(info, name, tools), name
         assert name not in hidden_in_angstrom
-    assert not agent_may_call(info, "endpoint_info", tools) and not agent_may_call(info, "set_connected_servers", tools)
+    assert not agent_may_call(info, "endpoint_info", tools) and not agent_may_call(
+        info, "set_connected_servers", tools
+    )
     assert {name for group in info["services"].values() for name in group.values()} <= set(tools)
     assert "propose" not in info["services"]["workflows"] and "separate approval" in info["approvals"]
     sizes = sum(len(json.dumps(tool.input_schema)) + len(tool.description) for tool in tools.values())
@@ -179,7 +221,9 @@ def test_angstrom_lets_its_agent_call_every_tool(bench):
 
 
 def test_a_page_from_another_site_is_refused(bench):
-    request = urllib.request.Request(address, b"{}", {"Host": "evil.example", "Content-Type": "application/json"})
+    request = urllib.request.Request(
+        address, b"{}", {"Host": "evil.example", "Content-Type": "application/json"}
+    )
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(request, timeout=5)
     assert refused.value.code in (403, 421)

@@ -1,3 +1,10 @@
+"""A seven-stage factory for workflows that a model writes.
+
+A candidate is a library workflow: the model may only wire roles, steps and saved workflows, and no generated Python runs.
+Gather -> Author -> Validate -> Export/evaluate (development seeds) -> Repair or freeze -> Holdout (once) -> Record.
+The organisers' scorer runs the exported file in its own process; only development results go back to the author.
+"""
+
 import argparse
 import asyncio
 import json
@@ -17,12 +24,14 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 sys.path.insert(0, str(Path(__file__).parent))
-from author_with_model import author as make_author  # noqa: E402
+from write_workflows_with_model import author as make_author  # noqa: E402
 
-from workflow_server.challenge import Task  # noqa: E402
-from workflow_server.export import assemble, check_skill  # noqa: E402
-from workflow_server.library import Library  # noqa: E402
-from workflow_server.roles import TextEnum  # noqa: E402
+from workflow_server.authoring.proving import miss  # noqa: E402
+from workflow_server.core.roles import TextEnum  # noqa: E402
+from workflow_server.export.challenge import Task  # noqa: E402
+from workflow_server.export.export import assemble  # noqa: E402
+from workflow_server.library.library import Drafts, Library, Verdict  # noqa: E402
+
 
 class Status(TextEnum):
     AUTHORING = "authoring"
@@ -66,38 +75,71 @@ class Factory:
         attempt, name = state["attempt"] + 1, f"factory_{state['task']}_v{state['attempt'] + 1}"
         text = re.sub(r"named agent_\w+", f"named {name}", state["brief"])
         if attempt > 1:
-            text += (f"\n\nThis is repair {attempt - 1} of {self.attempts - 1}. The previous candidate was {state['name']}; view it before you change "
-                     f"anything. Development results:\n{json.dumps(state.get('problems') or state.get('development'), indent=1)[:4000]}\n"
-                     f"Save the fixed workflow as {name}.")
+            best = self.best(state["history"])
+            text += f"\n\nThis is repair {attempt - 1} of {self.attempts - 1}."
+            if best:
+                text += (
+                    f" The best candidate so far is {best['name']}. Improve it; do not start again. View it before you change anything, and keep the "
+                    f"nodes that work. Its development results:\n{json.dumps(best['development'], indent=1)[:4000]}"
+                )
+            if not best or best["name"] != state["name"]:
+                text += (
+                    f"\nThe last candidate, {state['name']}, {'did no better' if best else 'failed'}. Its results:\n"
+                    f"{json.dumps(state.get('problems') or state.get('development'), indent=1)[:2000]}"
+                )
+            text += f"\nSave the improved workflow as {name}."
         began = time.time()
         talk = asyncio.run(make_author(self.options).write(text))
-        entry = {"attempt": attempt, "name": name, "seconds": round(time.time() - began, 1), "tool_calls": len(talk["calls"]),
-                 **talk.get("usage", {}), "summary": talk["report"][:600]}
+        entry = {
+            "attempt": attempt,
+            "name": name,
+            "seconds": round(time.time() - began, 1),
+            "tool_calls": len(talk["calls"]),
+            **talk.get("usage", {}),
+            "summary": talk["report"][:600],
+        }
         return {"attempt": attempt, "name": name, "history": [*state["history"], entry]}
 
+    def best(self, history: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The candidate that came nearest on the development seeds; of two that are as good, the later one."""
+        scored = [entry for entry in history if entry.get("development")]
+        return max(
+            reversed(scored),
+            key=lambda entry: Verdict(
+                "",
+                "",
+                [
+                    {**case, "clean": case["passed"], "measured": json.loads(case.get("result") or "{}")}
+                    for case in entry["development"]
+                ],
+            ).rank(),
+            default=None,
+        )
+
     def validate(self, state: Campaign) -> Campaign:
-        library = Library(self.options.db)
+        library = Drafts.beside(Library(self.options.db))
         try:
             if not library.latest(state["name"]):
                 return {"problems": [f"no workflow named {state['name']} was saved"]}
             problems = library.workflow(state["name"]).problems()
             if not problems:
-                text, _ = assemble(state["task"], library, state["name"])
-                problems = check_skill(text)
+                assemble(state["task"], library, state["name"])
         except ValueError as problem:
             problems = [str(problem)]
         finally:
             library.close()
+            library.library.close()
         history = [*state["history"][:-1], {**state["history"][-1], "validation_problems": problems}]
         return {"problems": problems, "history": history}
 
     def evaluate(self, task: Task, name: str, seeds: range) -> list[dict[str, Any]]:
         """Export the candidate and run the organisers' scorer on it, in its own process."""
-        library = Library(self.options.db)
+        library = Drafts.beside(Library(self.options.db))
         try:
             text, report = assemble(task, library, name)
         finally:
             library.close()
+            library.library.close()
         folder = self.out / f"{task}_{name}_{seeds.start}"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{task}.py").write_text(text, encoding="utf-8", newline="\n")
@@ -107,18 +149,52 @@ class Factory:
         self.twin_seconds = round(time.time() - began, 1)
         (folder / "scorer.txt").write_text(done.stdout + done.stderr, encoding="utf-8")
         scored = folder / "result.json"
-        runs = json.loads(scored.read_text(encoding="utf-8"))["tasks"][task].get("runs", []) if scored.exists() else []
-        cases = [{"seed": run.pop("seed"), "passed": run.pop("ok"), "seconds": run.pop("seconds"), "error": run.pop("error") or "",
-                  "result": json.dumps(run), "export_hash": report.export_hash} for run in runs]
+        runs = (
+            json.loads(scored.read_text(encoding="utf-8"))["tasks"][task].get("runs", [])
+            if scored.exists()
+            else []
+        )
+        cases = [
+            {
+                "miss": miss(task, run),
+                "seed": run.pop("seed"),
+                "passed": bool(run.pop("ok")) and not run.get("error"),
+                "seconds": run.pop("seconds"),
+                "error": run.pop("error") or "",
+                "result": json.dumps(run),
+                "export_hash": report.export_hash,
+            }
+            for run in runs
+        ]
         if len(cases) != len(seeds):
-            raise RuntimeError(f"the scorer gave {len(cases)} results for {len(seeds)} seeds: {(done.stdout + done.stderr)[-600:]}")
+            raise RuntimeError(
+                f"the scorer gave {len(cases)} results for {len(seeds)} seeds: {(done.stdout + done.stderr)[-600:]}"
+            )
         return cases
 
     def score(self, folder: Path, task: Task, seeds: range) -> subprocess.CompletedProcess:
-        command = [self.options.scorer_python, "-m", "mlm3.skills", str(folder.resolve()), "--seeds", str(len(seeds)),
-                   "--first-seed", str(seeds.start), "--port", str(self.options.port), "--tasks", str(task)]
-        return subprocess.run(command, cwd=self.options.challenges, capture_output=True, text=True, timeout=3600,
-                              env={**os.environ, "PYTHONPATH": self.options.client, "PYTHONUNBUFFERED": "1"})
+        command = [
+            self.options.scorer_python,
+            "-m",
+            "mlm3.skills",
+            str(folder.resolve()),
+            "--seeds",
+            str(len(seeds)),
+            "--first-seed",
+            str(seeds.start),
+            "--port",
+            str(self.options.port),
+            "--tasks",
+            str(task),
+        ]
+        return subprocess.run(
+            command,
+            cwd=self.options.challenges,
+            capture_output=True,
+            text=True,
+            timeout=3600,
+            env={**os.environ, "PYTHONPATH": self.options.client, "PYTHONUNBUFFERED": "1"},
+        )
 
     @contextmanager
     def fresh_twin(self) -> Iterator[None]:
@@ -126,8 +202,12 @@ class Factory:
         if not self.options.twin:
             yield
             return
-        twin = subprocess.Popen(shlex.split(self.options.twin, posix=False), cwd=self.options.twin_dir or None,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        twin = subprocess.Popen(
+            shlex.split(self.options.twin, posix=False),
+            cwd=self.options.twin_dir or None,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         try:
             for _ in range(180):
                 with socket.socket() as probe:
@@ -146,7 +226,14 @@ class Factory:
             cases = self.evaluate(state["task"], state["name"], self.development_seeds)
         except (RuntimeError, subprocess.TimeoutExpired) as problem:
             return {"status": Status.INFRASTRUCTURE_ERROR, "problems": [str(problem)]}
-        history = [*state["history"][:-1], {**state["history"][-1], "development": cases, "twin_seconds": getattr(self, "twin_seconds", None)}]
+        history = [
+            *state["history"][:-1],
+            {
+                **state["history"][-1],
+                "development": cases,
+                "twin_seconds": getattr(self, "twin_seconds", None),
+            },
+        ]
         return {"development": cases, "problems": [], "history": history}
 
     def freeze(self, state: Campaign) -> Campaign:
@@ -158,19 +245,35 @@ class Factory:
         except (RuntimeError, subprocess.TimeoutExpired) as problem:
             return {"status": Status.INFRASTRUCTURE_ERROR, "problems": [str(problem)]}
         if cases[0]["export_hash"] != state["frozen"]:
-            return {"status": Status.INFRASTRUCTURE_ERROR, "problems": ["the holdout file is not the frozen one"]}
+            return {
+                "status": Status.INFRASTRUCTURE_ERROR,
+                "problems": ["the holdout file is not the frozen one"],
+            }
         self.holdout_twin_seconds = getattr(self, "twin_seconds", None)
-        return {"holdout": cases, "status": Status.HOLDOUT_PASSED if all(c["passed"] for c in cases) else Status.HOLDOUT_FAILED}
+        return {
+            "holdout": cases,
+            "status": Status.HOLDOUT_PASSED if all(c["passed"] for c in cases) else Status.HOLDOUT_FAILED,
+        }
 
     def record(self, state: Campaign) -> Campaign:
         status = state["status"] if state["status"] != Status.AUTHORING else Status.EXHAUSTED
         kept = {key: value for key, value in state.items() if key != "brief"}
         history = state.get("history") or []
-        kept["totals"] = {"candidates": len(history), "model_calls": sum(h.get("model_calls", 0) for h in history),
-                          "tokens_read": sum(h.get("tokens_read", 0) for h in history), "tokens_written": sum(h.get("tokens_written", 0) for h in history),
-                          "author_seconds": round(sum(h.get("seconds", 0) for h in history), 1),
-                          "twin_seconds": round(sum(h.get("twin_seconds") or 0 for h in history) + (getattr(self, "holdout_twin_seconds", None) or 0), 1)}
-        (self.out / f"{state['task']}.json").write_text(json.dumps({**kept, "status": status}, indent=1, default=str), encoding="utf-8")
+        kept["totals"] = {
+            "candidates": len(history),
+            "model_calls": sum(h.get("model_calls", 0) for h in history),
+            "tokens_read": sum(h.get("tokens_read", 0) for h in history),
+            "tokens_written": sum(h.get("tokens_written", 0) for h in history),
+            "author_seconds": round(sum(h.get("seconds", 0) for h in history), 1),
+            "twin_seconds": round(
+                sum(h.get("twin_seconds") or 0 for h in history)
+                + (getattr(self, "holdout_twin_seconds", None) or 0),
+                1,
+            ),
+        }
+        (self.out / f"{state['task']}.json").write_text(
+            json.dumps({**kept, "status": status}, indent=1, default=str), encoding="utf-8"
+        )
         return {"status": status}
 
     def after_validate(self, state: Campaign) -> str:
@@ -201,7 +304,9 @@ class Factory:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the seven-stage factory for challenge tasks with a local model.")
+    parser = argparse.ArgumentParser(
+        description="Run the seven-stage factory for challenge tasks with a local model."
+    )
     parser.add_argument("challenges", help="folder of the MLM3_Challenges repository")
     parser.add_argument("--tasks", nargs="+", default=[str(Task.TEM_AUTOFOCUS)])
     parser.add_argument("--db", required=True, help="library file that the library server at --server writes")
@@ -210,11 +315,17 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7524, help="the twin's AutoScript port")
     parser.add_argument("--scorer-python", default=sys.executable)
     parser.add_argument("--client", default="", help="PYTHONPATH with the AutoScript client the twin expects")
-    parser.add_argument("--twin", default="", help="command that starts the twin; the factory starts it anew for every evaluation")
+    parser.add_argument(
+        "--twin",
+        default="",
+        help="command that starts the twin; the factory starts it anew for every evaluation",
+    )
     parser.add_argument("--twin-dir", default="", help="folder to start the twin in")
     parser.add_argument("--out", default="outputs/factory")
     parser.add_argument("--model", default="gemma4:31b")
-    parser.add_argument("--url", default="http://127.0.0.1:11434", help="Ollama, or an OpenAI-compatible API ending in /v1")
+    parser.add_argument(
+        "--url", default="http://127.0.0.1:11434", help="Ollama, or an OpenAI-compatible API ending in /v1"
+    )
     parser.add_argument("--key-env", default="", help="environment variable that holds the API key")
     parser.add_argument("--turns", type=int, default=30)
     parser.add_argument("--context", type=int, default=32768)

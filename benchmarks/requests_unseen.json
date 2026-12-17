@@ -1,7 +1,0 @@
-{
-  "drift_watch": "Make a workflow that takes six images two seconds apart without changing any setting, and reports how far the image drifted from the first to the last, in metres. It must run without a language model. Save it, run it, and tell me the drift.",
-  "defocus_series": "Make a workflow that takes one image at each defocus of -2, -1, 0, 1 and 2 micrometres, reports the contrast of each image, and then sets the focus back to what it was. It must run without a language model. Save it, run it, and tell me the contrasts.",
-  "brightest_intensity": "Make a workflow that steps the C2 intensity from 0.4 to 0.7 in seven steps, measures the mean counts of an image at each step, reports which intensity gave the brightest image, and puts the intensity back. It must run without a language model. Save it, run it, and tell me the answer.",
-  "particle_census": "Make a workflow that sets the magnification to 100000, takes one image, finds the particles from 5 to 30 nanometres across, reports how many there are and their mean diameter, and puts the magnification back. It must run without a language model. Save it, run it, and tell me the result.",
-  "image_shift_check": "Make a workflow that checks the image shift deflector: take an image, shift the image by 100 nanometres in x with the image shift deflector, take another image, measure how far the picture moved, and set the deflector back. Report the measured shift and how it compares with 100 nanometres. It must run without a language model. Save it, run it, and tell me the result."
-}

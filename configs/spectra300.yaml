@@ -1,0 +1,12 @@
+# The real ThermoFisher Spectra 300, through asyncroscopy's MCP server on this computer (port 8000, TANGO_HOST set).
+# Start that server first. Its runs are kept in a library of their own, apart from the simulators' runs.
+mcp: {name: workflow_server, http_host: 127.0.0.1, http_port: 8006}
+library: {database: outputs/spectra/workflows.db}
+microscope: spectra
+servers:
+  # Before pycroscopy/asyncroscopy#197 the Spectra scans 512 x 512 px only. Once SCAN has set_imsize and get_parameters
+  # reports scan.imsize, the size is set and read back, and this value is only the fallback.
+  spectra: {url: "http://127.0.0.1:8000/mcp", scan_size: 512}
+app: ""
+agent: {model: gemma4:31b}
+search: {model: nomic-embed-text}

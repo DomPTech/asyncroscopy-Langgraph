@@ -3,6 +3,7 @@
 It is not a model to tune skills on. Its pictures hold particles that blur with defocus and move with beam tilt
 times defocus, and it logs every setting and acquisition, so two runs can be compared call for call.
 """
+
 import enum
 import math
 import sys
@@ -20,8 +21,14 @@ class Point:
 
 
 class StagePosition:
-    def __init__(self, x: float | None = None, y: float | None = None, z: float | None = None,
-                 a: float | None = None, b: float | None = None) -> None:
+    def __init__(
+        self,
+        x: float | None = None,
+        y: float | None = None,
+        z: float | None = None,
+        a: float | None = None,
+        b: float | None = None,
+    ) -> None:
         self.x, self.y, self.z, self.a, self.b = x, y, z, a, b
 
 
@@ -35,7 +42,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> None:
     structures = types.ModuleType("autoscript_tem_microscope_client.structures")
     structures.Point, structures.StagePosition = Point, StagePosition
     enumerations = types.ModuleType("autoscript_tem_microscope_client.enumerations")
-    enumerations.CameraType, enumerations.DetectorType, enumerations.OpticalMode = CameraType, DetectorType, OpticalMode
+    enumerations.CameraType, enumerations.DetectorType, enumerations.OpticalMode = (
+        CameraType,
+        DetectorType,
+        OpticalMode,
+    )
     package = types.ModuleType("autoscript_tem_microscope_client")
     package.structures, package.enumerations = structures, enumerations
     for module in (package, structures, enumerations):
@@ -69,7 +80,15 @@ class Logged:
             object.__setattr__(self, name, value)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        shown = (value.x, value.y) if isinstance(value, Point) else value.nominal if isinstance(value, Step) else str(value) if isinstance(value, enum.Enum) else value
+        shown = (
+            (value.x, value.y)
+            if isinstance(value, Point)
+            else value.nominal
+            if isinstance(value, Step)
+            else str(value)
+            if isinstance(value, enum.Enum)
+            else value
+        )
         self._log.append(("set", f"{self._path}.{name}", shown))
         object.__setattr__(self, name, value)
 
@@ -80,19 +99,38 @@ class FakeMicroscope:
         self.log: list[tuple] = []
         self.eucentric_z = float(self.rng.uniform(-4e-6, 4e-6))
         self.c2_centre = Point(*self.rng.uniform(-3e-6, 3e-6, 2))
-        self.particles = np.column_stack([self.rng.uniform(-8e-6, 8e-6, (40000, 2)), self.rng.uniform(8e-9, 60e-9, 40000)])
+        self.particles = np.column_stack(
+            [self.rng.uniform(-8e-6, 8e-6, (40000, 2)), self.rng.uniform(8e-9, 60e-9, 40000)]
+        )
         self.service = Bag()
         self.service.autoscript = Bag()
         self.service.autoscript.server = Bag()
         self.service.autoscript.server.version = version
         log = self.log
         mags = [Step(v) for v in (2000, 5000, 10000, 20000, 46000, 100000, 200000, 400000)]
-        self.optics = Logged(log, "optics", optical_mode=OpticalMode.TEM, intensity=0.5, spot_size_index=3, scan_field_of_view=2e-6,
-                             paused_scan_beam_position=Point(0.5, 0.5),
-                             magnification=Logged(log, "optics.magnification", value=mags[5], available_values=mags),
-                             focusing=Bag(), deflectors=Logged(log, "optics.deflectors", beam_tilt=Point(), beam_shift=Point(), image_shift=Point()),
-                             aperture_mechanisms=Bag(), blanker=Bag(), acceleration_voltage=Bag(),
-                             camera_length=Logged(log, "optics.camera_length", value=Step(0.1), available_values=[Step(v) for v in (0.05, 0.1, 0.2, 0.5)]))
+        self.optics = Logged(
+            log,
+            "optics",
+            optical_mode=OpticalMode.TEM,
+            intensity=0.5,
+            spot_size_index=3,
+            scan_field_of_view=2e-6,
+            paused_scan_beam_position=Point(0.5, 0.5),
+            magnification=Logged(log, "optics.magnification", value=mags[5], available_values=mags),
+            focusing=Bag(),
+            deflectors=Logged(
+                log, "optics.deflectors", beam_tilt=Point(), beam_shift=Point(), image_shift=Point()
+            ),
+            aperture_mechanisms=Bag(),
+            blanker=Bag(),
+            acceleration_voltage=Bag(),
+            camera_length=Logged(
+                log,
+                "optics.camera_length",
+                value=Step(0.1),
+                available_values=[Step(v) for v in (0.05, 0.1, 0.2, 0.5)],
+            ),
+        )
         self.optics.focusing.tem = Logged(log, "optics.focusing.tem", defocus=1.5e-6)
         self.optics.aperture_mechanisms.C2 = Logged(log, "optics.aperture_mechanisms.C2", position=Point())
         self.optics.blanker.is_beam_blanked = False
@@ -115,33 +153,60 @@ class FakeMicroscope:
         self.log.append(("move", target.x, target.y, target.z, target.a, target.b))
         now = self.specimen.stage.position
         old, new = (now.x, now.y, now.z, now.a, now.b), (target.x, target.y, target.z, target.a, target.b)
-        self.specimen.stage.position = StagePosition(*[was if wanted is None else float(wanted) for was, wanted in zip(old, new)])
+        self.specimen.stage.position = StagePosition(
+            *[was if wanted is None else float(wanted) for was, wanted in zip(old, new)]
+        )
 
-    def render(self, size: int, pixel_m: float, centre: tuple[float, float], blur_m: float, dark: bool, level: float) -> np.ndarray:
+    def render(
+        self, size: int, pixel_m: float, centre: tuple[float, float], blur_m: float, dark: bool, level: float
+    ) -> np.ndarray:
         image = np.zeros((size, size))
         half = size * pixel_m / 2
-        near = self.particles[(np.abs(self.particles[:, 0] - centre[0]) < half + 1e-7) & (np.abs(self.particles[:, 1] - centre[1]) < half + 1e-7)]
+        near = self.particles[
+            (np.abs(self.particles[:, 0] - centre[0]) < half + 1e-7)
+            & (np.abs(self.particles[:, 1] - centre[1]) < half + 1e-7)
+        ]
         rows, cols = np.ogrid[:size, :size]
         for x, y, d in near:
             c, r, radius = (x - centre[0] + half) / pixel_m, (y - centre[1] + half) / pixel_m, d / 2 / pixel_m
-            r0, r1, c0, c1 = max(int(r - radius - 1), 0), min(int(r + radius) + 2, size), max(int(c - radius - 1), 0), min(int(c + radius) + 2, size)
+            r0, r1, c0, c1 = (
+                max(int(r - radius - 1), 0),
+                min(int(r + radius) + 2, size),
+                max(int(c - radius - 1), 0),
+                min(int(c + radius) + 2, size),
+            )
             if r0 < r1 and c0 < c1:
-                image[r0:r1, c0:c1] = np.maximum(image[r0:r1, c0:c1], (rows[r0:r1] - r) ** 2 + (cols[:, c0:c1] - c) ** 2 <= radius ** 2)
+                image[r0:r1, c0:c1] = np.maximum(
+                    image[r0:r1, c0:c1], (rows[r0:r1] - r) ** 2 + (cols[:, c0:c1] - c) ** 2 <= radius**2
+                )
         image = ndimage.gaussian_filter(image, max(blur_m / pixel_m, 0.3))
-        signal = level * ((1 - 0.6 * image) if dark else (0.05 + image))
+        signal = level * ((1 - 0.3 * image) if dark else (0.05 + image))
         return self.rng.poisson(np.maximum(signal, 0)).astype(np.uint16)
 
     def camera(self, camera: CameraType, size: int, exposure: float) -> Frame:
         self.log.append(("camera", size, exposure))
         optics, stage = self.optics, self.specimen.stage.position
         pixel = 2.0e-5 / optics.magnification.value.nominal * 1024 / size
-        tilt, shift, height = optics.deflectors.beam_tilt, optics.deflectors.image_shift, stage.z - self.eucentric_z
+        tilt, shift, height = (
+            optics.deflectors.beam_tilt,
+            optics.deflectors.image_shift,
+            stage.z - self.eucentric_z,
+        )
         defocus = optics.focusing.tem.defocus + height
-        centre = (stage.x + shift.x - 2 * defocus * tilt.x, stage.y + shift.y - 2 * defocus * tilt.y + height * math.sin(stage.a or 0.0))
+        centre = (
+            stage.x + shift.x - 2 * defocus * tilt.x,
+            stage.y + shift.y - 2 * defocus * tilt.y + height * math.sin(stage.a or 0.0),
+        )
         aperture = optics.aperture_mechanisms.C2.position
         miss = math.hypot(aperture.x - self.c2_centre.x, aperture.y - self.c2_centre.y)
-        level = 0.0 if optics.blanker.is_beam_blanked else 400 * exposure * (0.3 + optics.intensity) * math.exp(-(miss / 2e-5) ** 2)
-        return Frame(self.render(size, pixel, centre, 0.5e-9 + 0.003 * abs(defocus), True, max(level, 1.0)), pixel)
+        level = (
+            0.0
+            if optics.blanker.is_beam_blanked
+            else 400 * exposure * (0.3 + optics.intensity) * math.exp(-((miss / 2e-5) ** 2))
+        )
+        return Frame(
+            self.render(size, pixel, centre, 0.5e-9 + 0.003 * abs(defocus), True, max(level, 1.0)), pixel
+        )
 
     def scan(self, detector: DetectorType, size: int, dwell: float) -> Frame:
         self.log.append(("scan", str(detector), size, dwell))

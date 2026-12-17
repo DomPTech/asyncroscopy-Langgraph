@@ -1,6 +1,20 @@
-# Results, 15 December 2026
+# Results, 15 to 17 December 2026
 
 All runs used simulators. No real microscope was used.
+
+## 17 December: all five skills pass
+
+find_particles now uses Aidan Swanger's workflow from pycroscopy/asyncroscopy-Langgraph#7. The organisers' scorer ran `skills/` from commit c0f526d on a fresh twin, on seeds 100 to 104. All 25 runs passed. The score was 0.940.
+
+| Task | Passed | Time | Result |
+|---|---|---|---|
+| tem_autofocus | 5 of 5 | 11 to 18 s | end defocus within 4 nm |
+| eucentric_height | 5 of 5 | 11 to 28 s | end error within 0.010 um |
+| center_c2_aperture | 5 of 5 | 23 to 36 s | end metric 0.0003 to 0.002 |
+| find_particles | 5 of 5 | 16 to 25 s | F1 0.79 to 0.95 |
+| raster_count | 5 of 5 | 15 to 29 s | count error 0.4 to 7.8 % |
+
+A model writing these workflows from an empty library passed none of 100 trials. See FACTORY.md.
 
 ## Exported skill files on the EDMORE twin
 
@@ -12,7 +26,23 @@ All runs used simulators. No real microscope was used.
 | 3101–3110 | 10 of 10, 10.8 s | 10 of 10, 9.5 s | 10 of 10, 19.9 s | 8 of 10, 13.1 s | 0 of 10 | 0.728 |
 | 3301–3305, final files, fresh twin | 5 of 5, 10.7 s | 5 of 5, 8.8 s | 5 of 5, 19.1 s | 5 of 5, 13.0 s | 0 of 5 | 0.767 |
 
-The final files have these hashes (`skills/export.json`): tem_autofocus 007b6037974b, eucentric_height ff66f6861d2f, center_c2_aperture 1f820712505a, find_particles e1f978cdcac5, raster_count 92808c485324. The raster_count misses counted 16 and 18 % low; the limit is 15 %. find_particles still fails for the reason below.
+The files scored in this table had these hashes: tem_autofocus 007b6037974b, eucentric_height ff66f6861d2f, center_c2_aperture 1f820712505a, find_particles e1f978cdcac5, raster_count 92808c485324.
+
+On 16 December the files were exported again, because one run can now change between TEM and STEM in both directions. They scored 0.762 on development seeds 1–3 on a fresh twin: every seed passed except the three of find_particles. Their hashes (`skills/export.json`): tem_autofocus ffcc8a919705, eucentric_height 6e2a9f2e637c, center_c2_aperture f96ef94bcd54, find_particles 0ac8d9a0afad, raster_count 3c1bef19b666.
+
+On 16 December, late, the files were scored again with the organisers' newest scorer (MLM3_Challenges `2286959`: same start for a seed whatever ran before, defocus readback 0 at the start, C2 task with the beam on the C2 lens axis). The files came from `workflow_server export --flat`, one folder as the scorer reads it, and ran on a fresh twin on the seeds the README asks for, 100–104. Score 0.764:
+
+| Task | Passed | Mean time | Result |
+|---|---|---|---|
+| tem_autofocus | 5 of 5 | 11.4 s | end defocus within 5 nm (limit 50 nm) |
+| eucentric_height | 5 of 5 | 9.5 s | end error within 0.023 um (limit 0.5 um) |
+| center_c2_aperture | 5 of 5 | 19.4 s | end metric 0.0003–0.002 (limit 0.01) |
+| find_particles | 0 of 5 | 12.0 s | F1 0.00–0.07: about the right number found, almost none matched |
+| raster_count | 5 of 5 | 16.3 s | count error 0.4–7.8 % (limit 15 %) |
+
+The scorer warned that the local EDMORE twin ignores the stage-calibration reset (EDMORE PR #12 is missing), so the start of find_particles and raster_count depended on the tasks that ran before them. The organisers' twin has the reset. Hashes: tem_autofocus a937472c5b61, eucentric_height 11d0d6584728, center_c2_aperture 54374e53052b, find_particles fc0a9dc88c8e, raster_count 325e6ff01dd7. Seeds 101–104 are also in the factory's holdout range; these files are the shipped workflows, not factory candidates.
+
+The raster_count misses in the table counted 16 and 18 % low; the limit is 15 %. find_particles still fails for the reason below.
 
 `tests/test_export.py` runs every task through LangGraph and through its file, on two copies of a fake microscope. The role calls and outputs are the same. It also checks that `skills/` matches the source.
 
@@ -23,7 +53,7 @@ The final files have these hashes (`skills/export.json`): tem_autofocus 007b6037
 
 ## Gemma 4 31B writes the five challenge workflows
 
-Each request (`benchmarks/requests_tasks.json`) gave the goal, the success limit and the input and output names, but not the method. The model worked through the library's MCP server, one server per twin (`configs/author_edmore.yaml`, `configs/author_asyncroscopy.yaml`). It could use only roles, steps and saved workflows.
+Each request (`benchmarks/requests_tasks.json`) gave the goal, the success limit and the input and output names, but not the method. The model worked through the library's MCP server, one server per twin (`configs/write_with_model_autoscript.yaml`, `configs/write_with_model_asyncroscopy.yaml`). It could use only roles, steps and saved workflows.
 
 - **asyncroscopy twin:** the three TEM tasks were refused before anything ran, because that twin has no camera, beam tilt, magnification, C2 intensity or aperture role. find_particles and raster_count ran after two library fixes (below), but both counted 0. The model used the twin's default 200 nm field instead of the 3 um asked for, and its raster_count passed whole tile objects as stage centres.
 - **EDMORE twin, through direct AutoScript:** all five saved workflows ran twice without the model. Scored against ground truth on seeds 3201–3205, all five failed every seed.
@@ -33,7 +63,7 @@ Each request (`benchmarks/requests_tasks.json`) gave the goal, the success limit
 
 So a model-written workflow that runs is not yet one that works. The shipped workflows remain the ones to use.
 
-A second round on a fresh library and twin added two facts to the docs: how to use `measure_defocus` to reach focus, and that a height error shows under stage tilt. The model then wrote four workflows again; find_particles was left out because no workflow can pass it. On seeds 3401–3405 all four still failed. Autofocus came closer, ending 0.7 to 2.5 um from focus instead of about 100 um, against a 50 nm limit. The C2 workflow did not move the aperture. raster_count counted 0. Eucentric height was not saved. Logs: `outputs/authored/` (round 1 in `round1_edmore/`).
+A second round on a fresh library and twin added two facts to the docs: how to use `measure_defocus` to reach focus, and that a height error shows under stage tilt. The model then wrote four workflows again; find_particles was left out because no workflow can pass it. On seeds 3401–3405 all four still failed. Autofocus came closer, ending 0.7 to 2.5 um from focus instead of about 100 um, against a 50 nm limit. The C2 workflow did not move the aperture. raster_count counted 0. Eucentric height was not saved.
 
 Library fixes found this way, each general and tested:
 - Expressions accept dicts with text keys.
@@ -58,7 +88,7 @@ gather → author → validate → export and evaluate → repair or freeze → 
 | factory_tem_autofocus_v3 | 5 of 5, frozen | 18, −0.1, −38, −4.6, 50 |
 | holdout 101–105, once | **5 of 5** | 1.1, −18.0, −2.5, 2.0, −6.9 (34–43 s each) |
 
-The frozen file's hash is 059b75f0653ca1740003db6ed817d58cad1808ea045bc98cfe25e7bb86c92e6e. Nobody edited the workflow. The model saw the request, the library's guides (including the two facts added after the one-shot rounds) and the development results. The workflow sweeps the focus wide and then fine with `focus_sweep`, measures with `measure_defocus`, sets the focus and measures again. The last setting step is odd, but the result passed ground truth on seeds it never saw. Records are in `outputs/factory/`.
+The frozen file's hash is 059b75f0653ca1740003db6ed817d58cad1808ea045bc98cfe25e7bb86c92e6e. Nobody edited the workflow. The model saw the request, the library's guides (including the two facts added after the one-shot rounds) and the development results. The workflow sweeps the focus wide and then fine with `focus_sweep`, measures with `measure_defocus`, sets the focus and measures again. The last setting step is odd, but the result passed ground truth on seeds it never saw.
 
 ### The other four tasks: all exhausted
 
@@ -71,7 +101,7 @@ Each of the other four tasks then had a full campaign of 8 candidates. Every dev
 | raster_count | exhausted, 8 candidates | counts 6–488 against 210–247 true; candidates that counted something either missed most particles or counted about twice the true number |
 | find_particles | exhausted, 8 candidates | found 0 on every seed; no honest skill passes this task (see above) |
 
-Two faults in the setup were found and fixed before this round. Both earlier attempts are kept in `outputs/factory/round1_eucentric/` and `round2_eucentric/`.
+Two faults in the setup were found and fixed before this round.
 
 - Every early eucentric candidate restored `stage.move`, which also undid its own height correction. The guide now warns that restore puts back every value of a role.
 - A candidate stopped mid-run had left the twin's stage far off, and the scorer's setup does not reset it. The factory now starts a fresh twin for each evaluation (`--twin`, `--twin-dir`), and it passes the scorer's per-run errors from `result.json` back to the model.
@@ -98,7 +128,29 @@ The shipped workflows ran to completion on it:
 | tem_autofocus | 3 µm defocus | 8 nm |
 | center_c2_aperture | 9 µm | 12 nm |
 
-center_c2_aperture also needs `acquire.diffraction`, which McpScope does not map on any MCP server. It ran through a scratch subclass that adds this role (about 25 lines). That mapping is not in `workflow_server/mcp_scope.py` yet. The twin's hidden alignment is fixed in its config, not randomized per seed, so these are runs, not scored trials.
+center_c2_aperture also needs `acquire.diffraction`, which McpScope does not map on any MCP server. It ran through a scratch subclass that adds this role (about 25 lines). That mapping is not in `workflow_server/microscopes/mcp_scope.py` yet. The twin's hidden alignment is fixed in its config, not randomized per seed, so these are runs, not scored trials.
+
+## Routing a request: a unit parser in find_nodes
+
+Fifteen library workflows were offered for a plain request. 42 requests, three per workflow with mixed units, were written before the tests. Twelve of them need numbers in metres. A number is right within 1 %.
+
+| Router | Right workflow (of 42) | Numbers right (of 12) | Time per request |
+|---|---|---|---|
+| `find_nodes` search, as used now | 36 | fills none | 35 ms |
+| `find_nodes` + unit parser (below) | 38 | 12 | about 35 ms |
+| Gemma 4 31B on Ollama | 39 | 9; the 3 misses were routing misses, every number it gave was right | 3–13 s while the GPU was shared |
+
+### The unit parser
+
+`workflow_server/library/units.py` is a regex parser that reads each length and its unit ("10-30 nm", "2 by 2 micrometre", "x=1e-5 m", "(5 um, -2 um)"), uses the labels x, y, wide, tall, and a "(a, b)" pair, and puts the remaining lengths in the size inputs. A second set of 12 numeric requests was written before the parser, so that it was not tuned on them.
+
+| Test | Known 12 | Fresh 12 |
+|---|---|---|
+| Parser, given the right workflow | 12 | 12 |
+| `find_nodes` top hit + parser | 10 | 7 |
+| `find_nodes` top 3, first workflow whose length inputs take exactly the request's lengths, + parser | 12 | 12 |
+
+The parser also fixes routing: a request with four lengths cannot be `find_particles`, and one with lengths cannot be `spectrum_at_best_region`. On all 42 requests the top-3 rule gives 38 exact matches, against 36 for `find_nodes` alone. `find_nodes` now does both: of its top three workflows, it puts first the one whose length inputs fit the request, and it adds `inputs_from_request` (metres) to each card that fits. Gemma still makes the call and can overrule these values. Run through the real code with embeddings on, the result is the same: 38 of 42 and the fresh 12 of 12. `tests/test_units.py` holds all 24 numeric requests. The last rule (reject a workflow that lacks an input that a length is labelled for) was added after seeing one fresh miss, so the fresh 12 of 12 is slightly optimistic. The four remaining misses have no numbers (autofocus, eucentric height, focus sweep), and the parser cannot help with them.
 
 ## Agent nodes with skills
 
@@ -118,7 +170,7 @@ An agent node may now name a skill: `{"agent": "coordinator", "skill": "check_de
   - Skills hidden in views.
   - Several hints.
 - Every function in `workflow_server` has type hints. Fixed sets are TextEnums: NodeKind, RunStatus (now with REFUSED), ValueType, Backend, Task, Tone, Extreme, ServerState, Origin, Action, FoundKind and Author.
-- `standalone.Runner` holds the run logic; `graph.Job` overrides five small hooks. The offline suite: 216 passed, 11 skipped (the 11 need simulators).
+- `walk_workflow.Runner` holds the run logic; `graph.Job` overrides five small hooks. The offline suite: 216 passed, 11 skipped (the 11 need simulators).
 
 # Results, 14 December 2026 (earlier)
 
@@ -126,7 +178,7 @@ All runs used simulators. No real microscope was used.
 
 ## Challenge 3.13 tasks
 
-Scored with the organisers' scorer (`MLM3_Challenges` 7043f1d, `EDMORE` 82263a1) on seeds 2001 to 2020, run once, through `benchmarks/score_twin.py`. The skills were developed on seeds 1 to 20 and checked on 101 to 110 before this.
+Scored with the organisers' scorer (`MLM3_Challenges` 7043f1d, `EDMORE` 82263a1) on seeds 2001 to 2020, run once, through `benchmarks/score_before_export.py`. The skills were developed on seeds 1 to 20 and checked on 101 to 110 before this.
 
 | Task | Passed | Mean time | Score | Worst result | Limit |
 |---|---|---|---|---|---|
@@ -150,7 +202,7 @@ The same difference affects raster_count and grows while a simulator is used. De
 
 ## Gemma 4 31B
 
-`gemma4:31b` (Q4_K_M) ran in Ollama with a 32768 token context and used only the library server's tools, through `benchmarks/author_with_model.py`.
+`gemma4:31b` (Q4_K_M) ran in Ollama with a 32768 token context and used only the library server's tools, through `benchmarks/write_workflows_with_model.py`.
 
 | Request | Backend | What happened |
 |---|---|---|
@@ -166,7 +218,7 @@ Each request was tried once or twice. This shows that the path works, and is not
 
 ## Gemma 4 31B writes five workflows by itself
 
-`benchmarks/author_with_model.py` gave `gemma4:31b` each request in `benchmarks/requests.json` and `benchmarks/requests_unseen.json` and only the tools of the workflow_server MCP server. The twin was EDMORE's, through its MCP server, with its `twin_*` answer tools hidden. Nothing in the library was written for these requests. Each saved workflow was then run twice more with no model. All ten were written, saved, and gave the same result in both reruns. Reading each one against its request:
+`benchmarks/write_workflows_with_model.py` gave `gemma4:31b` each of ten requests (five are in `benchmarks/requests.json`) and only the tools of the workflow_server MCP server. The twin was EDMORE's, through its MCP server, with its `twin_*` answer tools hidden. Nothing in the library was written for these requests. Each saved workflow was then run twice more with no model. All ten were written, saved, and gave the same result in both reruns. Reading each one against its request:
 
 | Request | Workflow | Verdict |
 |---|---|---|
@@ -181,7 +233,7 @@ Each request was tried once or twice. This shows that the path works, and is not
 | particle_census | particle_count_mag_100k | Wrong: counts 0 at focus. |
 | image_shift_check | check_image_shift_deflector | Not verifiable: a direct probe of the twin's image shift gave match quality 6.7 to 8.3 at 50000x to 200000x. |
 
-The first five are in `benchmarks/authored/`. Three of those five are fully correct. The others are deterministic but not right, and the table says why. In the first batch the model server refused three tool calls for two requests because Gemma wrote broken JSON; the script now tells the model and lets it try again, and the second batch had no refusals.
+Three of the first five are fully correct. The others are deterministic but not right, and the table says why. In the first batch the model server refused three tool calls for two requests because Gemma wrote broken JSON; the script now tells the model and lets it try again, and the second batch had no refusals.
 
 ## The shipped workflows after tonight's changes
 
@@ -208,4 +260,3 @@ The notebooks found one more fault: a misspelt role hid every other problem in t
 - With the asyncroscopy digital twin: 8 roles work. It has no camera image, beam tilt, beam shift, intensity, magnification or aperture role, so the TEM skills do not run there.
 - With EDMORE's MCP server: no scan or spectrum role, because it returns only pictures and not raw counts.
 - Angstrom's own role and parser code accepted the server's real replies. The server was not tried inside the running app.
-- Hermes' own validators accepted the exported skill folder. The server was not tried inside a running Hermes.

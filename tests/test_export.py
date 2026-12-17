@@ -1,4 +1,5 @@
 """The standalone skill files: their checks, that they run without the framework, and that they behave like the library."""
+
 import importlib.util
 import json
 import subprocess
@@ -7,15 +8,25 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-
+from conftest import workbench
 from fake_autoscript import FakeMicroscope, install
-from workflow_server.challenge import TASKS, Task, find_particles_inputs, raster_count_inputs
-from workflow_server.export import assemble, check_skill, export, workflow_specs
-from workflow_server.library import Library
-from workflow_server.scope import DirectScope, plain
 
-PARAMS: dict[Task, dict] = {Task.FIND_PARTICLES: {"size_nm": [20, 60], "aspect": [1.0, 1.6]},
-                            Task.RASTER_COUNT: {"region_nm": [-1000.0, -1000.0, 1000.0, 1000.0]}}
+from workflow_server.core.scope import DirectScope, plain
+from workflow_server.export.challenge import TASKS, Task, find_particles_inputs, raster_count_inputs
+from workflow_server.export.export import (
+    assemble,
+    check_skill,
+    clean_rate,
+    export,
+    score,
+    workflow_specs,
+)
+from workflow_server.library.library import Library
+
+PARAMS: dict[Task, dict] = {
+    Task.FIND_PARTICLES: {"size_nm": [20, 60], "aspect": [1.0, 1.6]},
+    Task.RASTER_COUNT: {"region_nm": [-1000.0, -1000.0, 1000.0, 1000.0]},
+}
 
 
 def load(path: Path) -> ModuleType:
@@ -44,19 +55,32 @@ def test_every_task_exports_and_passes_its_checks(skills: Path) -> None:
 def test_the_checks_catch_forbidden_code() -> None:
     bad = "import os\nimport langgraph\nSKILL = {}\ndef run(m):\n    eval('1')\n    m.service.autoscript.server.configuration.get_value('twin.metrics')\n"
     problems = check_skill(bad)
-    for expected in ("imports os", "imports langgraph", "calls eval", "uses .get_value", "needs def run(microscope, **params)"):
+    for expected in (
+        "imports os",
+        "imports langgraph",
+        "calls eval",
+        "uses .get_value",
+        "needs def run(microscope, **params)",
+    ):
         assert expected in problems
     assert any("twin-only" in one for one in problems)
     sneaky = "SKILL = {}\ndef run(microscope, **params):\n    __builtins__['eval']('1')\n    getattr(importlib, 'import_module')('os')\n    return helper()\n"
     problems = check_skill(sneaky)
-    for expected in ("uses __builtins__", "calls getattr", "uses helper, which the file does not define", "uses importlib, which the file does not define"):
+    for expected in (
+        "uses __builtins__",
+        "calls getattr",
+        "uses helper, which the file does not define",
+        "uses importlib, which the file does not define",
+    ):
         assert expected in problems
 
 
 def test_the_committed_skill_files_match_the_source() -> None:
     for task in Task:
         text, _ = assemble(task)
-        assert (Path(__file__).parents[1] / "skills" / f"{task}.py").read_text(encoding="utf-8") == text, f"run: workflow_server export skills ({task})"
+        assert (Path(__file__).parents[1] / "skills" / f"{task}.py").read_text(encoding="utf-8") == text, (
+            f"run: workflow_server export skills ({task})"
+        )
 
 
 def test_particle_support_is_isolated(skills):
@@ -72,15 +96,20 @@ def test_particle_support_is_isolated(skills):
 
 
 def test_workflows_with_agents_are_not_exported() -> None:
-    library = Library(":memory:")
+    library = workbench()
     with pytest.raises(ValueError, match="agent"):
         workflow_specs(library.workflow("focus_until_good"))
     library.close()
 
 
 def test_the_boundary_converts_nanometres_and_refuses_unknown_parameters() -> None:
-    assert find_particles_inputs({"size_nm": [20, 60], "aspect": [1, 2]}) == pytest.approx({"smallest_m": 2e-8, "largest_m": 6e-8, "aspect_low": 1.0, "aspect_high": 2.0})
-    assert raster_count_inputs({"region_nm": [0, 0, 2000, 1000]}) == pytest.approx({"x_m": 1e-6, "y_m": 5e-7, "width_m": 2e-6, "height_m": 1e-6})
+    given = find_particles_inputs({"size_nm": [20, 60], "aspect": [1, 2]})
+    assert given == pytest.approx(
+        {"smallest_m": 2e-8, "largest_m": 6e-8, "aspect_low": 1.0, "aspect_high": 2.0}
+    )
+    assert raster_count_inputs({"region_nm": [0, 0, 2000, 1000]}) == pytest.approx(
+        {"x_m": 1e-6, "y_m": 5e-7, "width_m": 2e-6, "height_m": 1e-6}
+    )
     with pytest.raises(ValueError, match="unknown parameters"):
         find_particles_inputs({"size_nm": [20, 60], "aspect": [1, 2], "seed": 3})
     with pytest.raises(ValueError, match="finite"):
@@ -102,7 +131,7 @@ sys.meta_path.insert(0, Block())
 import pytest
 import fake_autoscript
 fake_autoscript.install(pytest.MonkeyPatch())
-spec = importlib.util.spec_from_file_location('skill', {str(skills / 'find_particles.py')!r})
+spec = importlib.util.spec_from_file_location('skill', {str(skills / "find_particles.py")!r})
 skill = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(skill)
 m = fake_autoscript.FakeMicroscope(5)
@@ -119,7 +148,9 @@ print('ok', len(out['positions_nm']))
     assert done.stdout.startswith("ok")
 
 
-def test_a_skill_refuses_a_microscope_that_is_not_a_simulator(skills: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_skill_refuses_a_microscope_that_is_not_a_simulator(
+    skills: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     install(monkeypatch)
     skill = load(skills / "tem_autofocus.py")
     with pytest.raises(Exception, match="known simulator"):
@@ -127,11 +158,13 @@ def test_a_skill_refuses_a_microscope_that_is_not_a_simulator(skills: Path, monk
 
 
 @pytest.mark.parametrize("task", list(Task))
-def test_a_skill_makes_the_same_calls_as_the_library(task: Task, skills: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_skill_makes_the_same_calls_as_the_library(
+    task: Task, skills: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The LangGraph run and the exported file, each on its own fake with the same seed, must act alike call for call."""
     install(monkeypatch)
     boundary = TASKS[task]
-    library = Library(":memory:")
+    library = workbench()
     graph_scope = FakeMicroscope(7)
     inputs = boundary.inputs(PARAMS.get(task, {}))
     if task == Task.FIND_PARTICLES:
@@ -149,9 +182,99 @@ def test_a_skill_makes_the_same_calls_as_the_library(task: Task, skills: Path, m
     if record["status"] == "done":
         assert error == ""
         assert got["outputs"] == plain(record["outputs"])
-        assert {key: value for key, value in got.items() if key not in ("outputs", "seconds", "role_calls")} == boundary.result(record["outputs"])
+        assert {
+            key: value for key, value in got.items() if key not in ("outputs", "seconds", "role_calls")
+        } == boundary.result(record["outputs"])
     else:
         assert error == f"{boundary.workflow} {record['status']}: {record['error']}"
+
+
+def test_one_workflow_can_use_tem_and_stem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Camera, scan, camera, scan: the microscope changes mode by itself, each mode keeps its light, and the run ends in the mode it began in."""
+    install(monkeypatch)
+    library, microscope = workbench(), FakeMicroscope(7)
+    library.create(
+        {
+            "name": "both",
+            "description": "Images in both modes.",
+            "restore": ["optics.intensity"],
+            "nodes": {
+                "tem_light": {"act": "optics.intensity", "with": {"intensity": 0.6}},
+                "photo": {"act": "acquire.image", "with": {"size": 64}},
+                "scan": {"act": "acquire.scan", "with": {"size": 64}},
+                "stem_light": {"act": "optics.intensity", "with": {"intensity": 0.2}},
+                "photo_2": {"act": "acquire.image", "with": {"size": 64}},
+                "in_tem": {"read": "optics.intensity"},
+                "scan_2": {"act": "acquire.scan", "with": {"size": 64}},
+                "in_stem": {"read": "optics.intensity"},
+            },
+            "edges": [
+                ["start", "tem_light"],
+                ["tem_light", "photo"],
+                ["photo", "scan"],
+                ["scan", "stem_light"],
+                ["stem_light", "photo_2"],
+                ["photo_2", "in_tem"],
+                ["in_tem", "scan_2"],
+                ["scan_2", "in_stem"],
+                ["in_stem", "end"],
+            ],
+            "outputs": {"tem": "{in_tem.intensity}", "stem": "{in_stem.intensity}"},
+        }
+    )
+    record = library.workflow("both").run(DirectScope(microscope))
+    assert record["status"] == "done" and record["outputs"] == {"tem": 0.6, "stem": 0.2}, record["error"]
+    assert [entry[0] for entry in microscope.log if entry[0] in ("camera", "scan")] == [
+        "camera",
+        "scan",
+        "camera",
+        "scan",
+    ]
+    assert microscope.optics.optical_mode.name == "TEM" and microscope.optics.intensity == 0.5
+    library.close()
+
+
+def test_a_workflow_that_was_never_saved_scores_zero() -> None:
+    got = score(Task.TEM_AUTOFOCUS, Library(":memory:"), "never_saved", "no challenges needed")
+    assert got["clean_success_rate"] == 0.0 and got["problems"][0].startswith(
+        "there is no workflow 'never_saved'"
+    )
+
+
+def test_a_pass_with_a_skill_error_is_not_clean() -> None:
+    runs = [
+        {"ok": True, "error": None},
+        {"ok": True, "error": "RuntimeError('check_focus')"},
+        {"ok": False, "error": None},
+    ]
+    assert clean_rate(runs) == pytest.approx(1 / 3) and clean_rate([]) == 0.0
+
+
+def test_reading_a_stem_setting_to_put_back_leaves_the_mode_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run reads beam.place and optics.fov before its first node; that read must not leave a TEM workflow in STEM mode."""
+    install(monkeypatch)
+    library, microscope = workbench(), FakeMicroscope(7)
+    library.create(
+        {
+            "name": "focus_only",
+            "description": "Sets the focus.",
+            "restore": ["beam.place", "optics.fov"],
+            "nodes": {"focus": {"act": "optics.focus", "with": {"defocus_m": 1e-6}}},
+            "edges": [["start", "focus"], ["focus", "end"]],
+        }
+    )
+    record = library.workflow("focus_only").run(DirectScope(microscope))
+    assert record["status"] == "done", record["error"]
+    mode = "OpticalMode.TEM"
+    for entry in microscope.log:
+        if entry[:2] == ("set", "optics.optical_mode"):
+            mode = entry[2]
+        if entry[:2] == ("set", "optics.focusing.tem.defocus") and entry[2] == 1e-6:
+            assert mode == "OpticalMode.TEM", "the focus was set in STEM mode"
+            break
+    else:
+        pytest.fail("the focus was never set")
+    library.close()
 
 
 def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatch):
@@ -184,3 +307,11 @@ def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatc
     assert calls == ["scan", "scan"]
     assert second["factor"] == pytest.approx(0.8, abs=0.01)
     assert second["centre_m"] == pytest.approx([1e-6 + 8 * pitch, -2e-6], abs=0.1 * pitch)
+
+
+def test_any_workflow_that_uses_a_particle_step_exports_the_particle_modules() -> None:
+    from workflow_server.export.export import uses_particle_modules
+
+    plain = {"w": {"nodes": {"sum": {"step": "calculate", "with": {"value": 1}}}}}
+    moved = {"w": {"nodes": {"move": {"step": "movement_factor", "with": {}}}}}
+    assert not uses_particle_modules(plain) and uses_particle_modules(moved)

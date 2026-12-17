@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1] / "benchmarks"))
 from factory import Factory, Status  # noqa: E402
 
-from workflow_server.challenge import Task  # noqa: E402
+from workflow_server.export.challenge import Task  # noqa: E402
 
 
 class Scripted(Factory):
@@ -17,19 +17,33 @@ class Scripted(Factory):
 
     def author(self, state):
         attempt = state["attempt"] + 1
-        return {"attempt": attempt, "name": f"v{attempt}", "history": [*state["history"], {"attempt": attempt}]}
+        return {
+            "attempt": attempt,
+            "name": f"v{attempt}",
+            "history": [*state["history"], {"attempt": attempt}],
+        }
 
     def validate(self, state):
         return {"problems": []}
 
     def evaluate(self, task, name, seeds):
         self.seen.append((name, seeds.start))
-        passed = (seeds.start == 1 and int(name[1:]) >= self.passes_at) or (seeds.start == 101 and self.holdout_passes)
-        return [{"seed": seed, "passed": passed, "seconds": 1.0, "result": "{}", "export_hash": f"hash-{name}"} for seed in seeds]
+        passed = (seeds.start == 1 and int(name[1:]) >= self.passes_at) or (
+            seeds.start == 101 and self.holdout_passes
+        )
+        return [
+            {"seed": seed, "passed": passed, "seconds": 1.0, "result": "{}", "export_hash": f"hash-{name}"}
+            for seed in seeds
+        ]
 
 
 def run(tmp_path: Path, **more) -> tuple[dict, Scripted]:
-    factory = Scripted(Namespace(out=str(tmp_path), requests=str(Path(__file__).parents[1] / "benchmarks" / "requests_tasks.json")), **more)
+    factory = Scripted(
+        Namespace(
+            out=str(tmp_path), requests=str(Path(__file__).parents[1] / "benchmarks" / "requests_tasks.json")
+        ),
+        **more,
+    )
     return factory.graph().invoke({"task": Task.TEM_AUTOFOCUS}, {"recursion_limit": 80}), factory
 
 
