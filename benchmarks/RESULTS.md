@@ -8,7 +8,9 @@ Gemma 4 31B (Ollama, local) wrote find_particles in `benchmarks/factory.py --fro
 
 It replaces the find_particles of pull request #9. That version passed 7 of 10 on seeds 100 to 109. On seeds 103, 105 and 107, which have about 35 particles each, it reported about 260.
 
-The organisers' newest scorer (MLM3_Challenges `e87da64`) ran the five files in `skills/` on a fresh twin on seeds 100 to 104. All 25 runs passed, and the score was 0.953. On seeds 200 to 209, find_particles passed 10 of 10 with F1 from 0.75 to 0.98. The local EDMORE is older than 17 December, so it ignores the scorer's switch for exact stage moves.
+The organisers' newest scorer (MLM3_Challenges `e87da64`) ran the five files in `skills/` on a fresh twin on seeds 100 to 104. All 25 runs passed, and the score was 0.953. On seeds 200 to 209, find_particles passed 10 of 10 with F1 from 0.75 to 0.98. That EDMORE was older than 17 December and ignored the scorer's switch for exact stage moves.
+
+The same files then ran on EDMORE `4d8f5d6`, which has the switch. All 25 runs passed again on seeds 100 to 104, and the score was 0.952. find_particles again passed 10 of 10 on seeds 200 to 209, with F1 from 0.79 to 0.98.
 
 ## 17 December: four skills written by the factory
 

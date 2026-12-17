@@ -21,13 +21,13 @@ A model writes all five skills. It wires a workflow from instrument roles (`stag
 
 | Task | Drafts | LLM calls | Tokens in / out | Twin time | Holdout | Passed, seeds 100-104 | Mean time |
 |---|---|---|---|---|---|---|---|
-| tem_autofocus | 5 | 15 | 85k / 6k | 179 s | 5 of 5 | 5 of 5 | 10.1 s |
-| eucentric_height | 5 | 18 | 171k / 12k | 213 s | 5 of 5 | 5 of 5 | 13.8 s |
-| center_c2_aperture | 5 | 31 | 294k / 33k | 289 s | 5 of 5 | 5 of 5 | 19.4 s |
-| find_particles | 1 | 6 | 60k / 4k | 182 s | 5 of 5 | 5 of 5 | 15.9 s |
-| raster_count | 2 | 12 | 77k / 3k | 968 s | 5 of 5 | 5 of 5 | 15.1 s |
+| tem_autofocus | 5 | 15 | 85k / 6k | 179 s | 5 of 5 | 5 of 5 | 10.4 s |
+| eucentric_height | 5 | 18 | 171k / 12k | 213 s | 5 of 5 | 5 of 5 | 14.4 s |
+| center_c2_aperture | 5 | 31 | 294k / 33k | 289 s | 5 of 5 | 5 of 5 | 19.6 s |
+| find_particles | 1 | 6 | 60k / 4k | 182 s | 5 of 5 | 5 of 5 | 16.0 s |
+| raster_count | 2 | 12 | 77k / 3k | 968 s | 5 of 5 | 5 of 5 | 15.4 s |
 
-**The score is 0.953 on seeds 100 to 104**, with 25 of 25 runs passed (scorer: MLM3_Challenges `e87da64`). find_particles also passed 10 of 10 on seeds 200 to 209, which no earlier run had used. Our EDMORE copy is older than the scorer asks for and ignores its switch for exact stage moves.
+**The score is 0.952 on seeds 100 to 104**, with 25 of 25 runs passed (scorer: MLM3_Challenges `e87da64`). find_particles also passed 10 of 10 on seeds 200 to 209, which no earlier run had used. These runs used EDMORE `4d8f5d6`, with the exact stage moves that the scorer sets for find_particles and raster_count.
 
 ## What was hard
 
