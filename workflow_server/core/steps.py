@@ -527,6 +527,40 @@ def disc_edge(image: np.ndarray, pixel: float) -> Outputs:
 
 
 @step(
+    "disc_centre",
+    "Size and centre of the illuminated disc in a TEM camera image of the beam, even when the disc is larger than "
+    "the image or cut off by its edge. Use it to watch the beam while the C2 intensity changes: the area is smallest "
+    "at crossover, and the centre tells how far the beam walks.",
+    {
+        "image": image("TEM camera image of the beam"),
+        "smoothing_px": number("px", "blur before the disc is found", default=4.0, min=0.5, max=50),
+    },
+    {
+        "area": number(
+            "", "lit part of the image, 0 to 1; 1 when the image is dark, so it never looks smallest"
+        ),
+        "x": number("", "centre right of the middle, as a part of the image width"),
+        "y": number("", "centre above the middle, as a part of the image height"),
+        "lit": {"type": "boolean", "unit": "", "doc": "false when the image is dark"},
+    },
+)
+def disc_centre(image: np.ndarray, smoothing_px: float) -> Outputs:
+    a = pixels(image)
+    envelope = ndimage.gaussian_filter(a, smoothing_px)
+    weight = np.clip(envelope - 0.5 * envelope.max(), 0, None)
+    if a.mean() < 1 or weight.sum() == 0:
+        return {"area": 1.0, "x": 0.0, "y": 0.0, "lit": False}
+    rows, columns = np.indices(a.shape)
+    total = weight.sum()
+    return {
+        "area": float((weight > 0).mean()),
+        "x": float((weight * columns).sum() / total / a.shape[1] - 0.5),
+        "y": float(0.5 - (weight * rows).sum() / total / a.shape[0]),
+        "lit": True,
+    }
+
+
+@step(
     "zero_setting",
     "Find the two settings [x, y] that bring a measured pair to zero, from three or more tries that were not all on one line.",
     {
@@ -747,16 +781,26 @@ def split_touching(body: np.ndarray, level: np.ndarray, cut: float) -> Iterator[
 
 
 def above_background(a: np.ndarray, smallest: float, largest: float) -> tuple[np.ndarray, float]:
-    """How far each pixel is above the film round it, and the noise of the film. smallest and largest are in pixels."""
-    smooth = ndimage.gaussian_filter(a, float(np.clip(0.12 * smallest, 0.6, 1.0)))
+    """How far each pixel is above the film round it, and the noise of the film. smallest and largest are in pixels.
+
+    The noise is the smaller of the spread of the film and the noise between neighbouring pixels. On a film of bright
+    and dark patches the spread measures the patches, not the noise."""
+    blur = float(np.clip(0.12 * smallest, 0.6, 1.0))
+    smooth = ndimage.gaussian_filter(a, blur)
     calm = ndimage.gaussian_filter(a, 2.0)
     wider_than_particles = int(np.clip(round(1.6 * largest), 5, max(5, min(a.shape) // 3)))
     ground = ndimage.grey_opening(calm, size=wider_than_particles)
     over = smooth - ndimage.maximum_filter(ground, 7)
     film = calm > 0.5 * float(np.median(calm))
     middle = float(np.median(over[film]))
-    noise = max(1.4826 * float(np.median(np.abs(over[film] - middle))), 1e-12)
-    return over - middle, noise
+    spread = 1.4826 * float(np.median(np.abs(over[film] - middle)))
+    rows, kept = a[::4], film[::4]
+    jumps = np.diff(rows, axis=1)[kept[:, :-1] & kept[:, 1:]] / math.sqrt(2)
+    point = np.zeros((9, 9))
+    point[4, 4] = 1.0
+    gain = math.sqrt(float((ndimage.gaussian_filter(point, blur) ** 2).sum()))
+    pixel = 1.4826 * float(np.median(np.abs(jumps - np.median(jumps)))) if jumps.size else spread
+    return over - middle, max(min(spread, gain * pixel), 1e-12)
 
 
 def spot_size(points: np.ndarray, area: float, least_aspect: float) -> tuple[float, float, float]:
@@ -814,11 +858,12 @@ def size_particles(
     a = pixels(image) * (-1 if Tone(tone) is Tone.DARK else 1)
     over, noise = above_background(a - a.min(), smallest_m / pixel_m, largest_m / pixel_m)
     labels = measure.label(over > strength * noise, connectivity=1)
+    film = 10 * (largest_m / pixel_m) ** 2
     found = []
     for n, box in enumerate(ndimage.find_objects(labels), 1):
         box = tuple(slice(max(side.start - 1, 0), side.stop + 1) for side in box)
         mine, level = labels[box] == n, over[box]
-        if mine.sum() < 3:
+        if not 3 <= mine.sum() <= film:
             continue
         top = float(np.percentile(level[mine], 90))
         for spot in split_touching(mine & (level > 0.5 * top), level, 0.5 * top):
@@ -1216,3 +1261,4 @@ def line_counts(
         "table": table,
         "total": float(a.sum()),
     }
+

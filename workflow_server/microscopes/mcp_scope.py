@@ -15,7 +15,7 @@ from fastmcp import FastMCP
 from ..core.roles import ScopeError, roles
 from ..core.scope import Backend, Scope, Values
 from ..settings import is_loopback
-from .call_mcp_server import Link
+from .call_mcp_server import Link, shown
 from .tiled_data import TiledData
 
 
@@ -106,6 +106,7 @@ class McpScope(Scope):
         self.owned = not isinstance(link, Link)
         self.link = Link(link, timeout=timeout) if self.owned else link
         self.url, self.device, self.tiled = self.link.url, device, tiled
+        self.address = shown(str(self.url))
         self.local = is_loopback(urlsplit(str(self.url)).hostname)
         self.simulated: bool | None = self.link.about.get("simulated")
         self.acts: dict[str, Callable[..., Values]] = {}
@@ -147,6 +148,7 @@ class McpScope(Scope):
             **super().info(),
             "url": str(self.url),
             "device": self.device,
+            "instrument_type": self.kinds.get(self.device or "") or None,
             "simulated": self.simulated,
             "unreadable": sorted(self.unreadable),
             "missing": dict(sorted(self.missing.items())),
@@ -167,7 +169,7 @@ class McpScope(Scope):
                 self.link.give_turn()
 
     def _do(self, role: str, args: Values) -> Values:
-        """Do one role."""
+        """Do one role. It never changes the optical mode: a workflow calls the server's set_optical_mode tool for that."""
         return self.acts[role](**args)
 
     def _get(self, role: str) -> Values:
@@ -215,6 +217,7 @@ class McpScope(Scope):
             device = str(told["device"])
             self.classes[device] = str(told.get("device_class") or device)
             self.users[device] = {str(user) for user in told.get("used_by") or ()}
+            self.kinds[device] = str(told.get("instrument_type") or "")
             return [(told["command"], device)] if told["command"] in COMMANDS else []
         return [
             (command, tool.removesuffix(f"_{command}"))
@@ -226,6 +229,7 @@ class McpScope(Scope):
         """The tool for each command on the microscope, and on the devices beside it, such as the scan."""
         self.classes: dict[str, str] = {}
         self.users: dict[str, set[str]] = {}
+        self.kinds: dict[str, str] = {}
         found: dict[str, dict[str, str]] = {}
         for tool in self.offered:
             if self.published.get(tool, {}).get("unsupported"):
@@ -262,11 +266,14 @@ class McpScope(Scope):
 
     def _choose_device(self, found: dict[str, dict[str, str]]) -> str | None:
         """The device that is the microscope: the one asked for, by name or class, or the only one with a command
-        that acts."""
+        that acts. When several act, the only one whose instrument_type is TEM or STEM is chosen."""
         acting = [
             command for command in found if command not in SHARED_COMMANDS and not command.startswith("get_")
         ]
         devices = sorted({device for command in acting for device in found[command]})
+        electron = [device for device in devices if self.kinds.get(device, "").upper() in ("TEM", "STEM")]
+        if self.device is None and len(electron) == 1:
+            return electron[0]
         if self.device is None and len(devices) > 1:
             raise ScopeError(
                 f"more than one device here could be the microscope: {', '.join(devices)}; choose one with device="
@@ -590,17 +597,35 @@ class McpScope(Scope):
         counts, facts = self.data.read(key)
         return {
             "counts": counts,
-            "channel_ev": self._fact(key, facts, "energy_dispersion_ev", "Dispersion"),
-            "offset_ev": self._fact(key, facts, "energy_offset_ev", "OffsetEnergy"),
+            "channel_ev": self._fact(
+                key,
+                facts,
+                "energy_dispersion_ev",
+                ("dispersion", "dispersion_units", "eV/channel"),
+                "Dispersion",
+            ),
+            "offset_ev": self._fact(
+                key,
+                facts,
+                "energy_offset_ev",
+                ("start_energy", "energy_units", "eV"),
+                ("offset", "energy_units", "eV"),
+                "OffsetEnergy",
+            ),
             "key": key,
         }
 
     @staticmethod
-    def _fact(key: str, facts: dict[str, Any], *names: str) -> float:
-        """The first of names in the saved data's metadata, as a number."""
-        for name in names:
+    def _fact(key: str, facts: dict[str, Any], first: str, *names: str | tuple[str, str, str]) -> float:
+        """The first of the names that facts hold as a number. A name given as (name, units key, unit) counts only
+        when facts give that unit under the units key."""
+        for name in (first, *names):
+            if isinstance(name, tuple):
+                name, units, unit = name
+                if facts.get(units) != unit:
+                    continue
             try:
                 return float(facts[name])
             except (KeyError, TypeError, ValueError):
                 continue
-        raise ScopeError(f"the data was saved as {key}, but it does not say its {names[0]}")
+        raise ScopeError(f"the data was saved as {key}, but it does not say its {first}")

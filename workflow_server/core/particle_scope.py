@@ -59,6 +59,7 @@ def scope_for_workflow(scope: Scope, workflow: Any) -> Scope:
         return scope
     view = ParticleScope(scope.m)
     view.stop_flag, view.lock, view.calls = scope.stop_flag, scope.lock, scope.calls
+    view.address = scope.address
     return view
 
 

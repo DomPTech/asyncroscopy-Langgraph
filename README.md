@@ -66,6 +66,8 @@ The coordination agent in the GUI calls these tools:
 - `draft_workflow`: check, create, patch or delete a workflow or an agent.
 - `run_workflow`, `workflow_status`, `stop_workflow`, `list_runs`.
 - `connected_servers`: the servers in use, and which one is the microscope.
+- `use_server`: choose the connected server to draft and test on. A server with roles becomes the microscope; the tools of any other instrument become nodes.
+- `test_workflow`: run a draft several times on that server. Each run gets a reason from `expect`, a condition on the outputs, and a trace. Patch the draft and test again.
 
 Angstrom also calls `set_connected_servers` with the servers that are connected in it, so their tools become nodes. Its model cannot call that tool.
 
@@ -160,6 +162,16 @@ The folder has `scorer_output.json`, `skill.py`, `provenance.json`, `README.md` 
 ## Let a model write a task workflow
 
 `benchmarks/factory.py` runs the seven-stage factory of OUTLINE.md for a challenge task. A model writes a workflow through the library server, and the factory exports it. The organisers' scorer then checks the file on development seeds, and the factory sends the results back for repair, up to 8 candidates. A candidate that passes every development seed is frozen and scored once on the holdout seeds 101–105. On 15 December the factory's tem_autofocus, written by Gemma 4 31B, passed all five holdout seeds; see `benchmarks/RESULTS.md`.
+
+Each run of the factory writes the development log that the challenge asks for to `benchmarks/logs/factory/<run id>/` (`--log-dir`); this folder is meant to be committed:
+
+- `run.json`: the model (name, URL, API or local), the scorer, the seeds and the budget.
+- `events.jsonl`: one line per stage as it happens, with the exact prompt of each attempt.
+- `<task>.json` and `<task>.md`: every attempt, with its LLM calls, tokens, model time, twin time, development result, and why it failed.
+- `SUMMARY.md`: one row per task, with its iterations, LLM calls, tokens, twin time and final success rate.
+- `calls/`: every model and tool call, from the log described in [The log](#the-log).
+
+The Markdown is made from the JSON only. `python benchmarks/development_log.py outputs/factory/*.json --out benchmarks/logs/factory/<name>` makes it again from the campaign records of an earlier run.
 
 ## Notebooks
 

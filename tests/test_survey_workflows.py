@@ -18,6 +18,7 @@ names = [
     "map_region",
     "particle_spectra",
     "raster_count",
+    "raster_count_tiled",
     "spectrum_at_best_region",
     "spectrum_at_point",
     "spectrum_on_feature",
@@ -177,7 +178,7 @@ def test_a_count_over_several_tiles_counts_each_particle_once(shipped):
     spots = scattered(400, 2.2e-6)
     scope = WanderingScope(spots, scales=(1.0,))
     scope.angle = 0.0
-    record = shipped.workflow("raster_count").run(
+    record = shipped.workflow("raster_count_tiled").run(
         scope,
         {
             "x_m": 0.0,
@@ -509,3 +510,15 @@ def test_survey_weak_bridge_does_not_hide_a_dim_neighbor():
     assert result["count"] == 2
     assert sorted(p["x"] * 192 for p in result["found"]) == pytest.approx([58.5, 119.5], abs=1)
     assert all(abs(p["size_m"] * 1e9 - 2) < 0.1 for p in result["found"])
+
+
+
+def test_a_map_over_a_blank_area_goes_on_without_the_calibration(shipped):
+    scope = WanderingScope(np.array([[5e-5, 5e-5, 3e-8]]))
+    learned = shipped.workflow("calibrate_stage").run(scope, {"fov_m": 1e-6, "size": 512, "must_match": False})
+    assert learned["status"] == "done" and learned["outputs"]["matched"] is False and learned["outputs"]["turn"] is None
+    record = shipped.workflow("map_region").run(
+        scope, {"width_m": 1.6e-6, "height_m": 1e-6, "fov_m": 1e-6, "size": 512, "scale": 0.9}
+    )
+    assert record["status"] == "done", record["error"]
+    assert record["outputs"]["calibrated"] is False and record["outputs"]["scale"] == 0.9
