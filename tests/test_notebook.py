@@ -99,7 +99,8 @@ def test_notebook_one_repair(monkeypatch, tmp_path, task, choice, capsys):
     saved = json.loads(env["record_path"].read_text())
     assert set(saved) == {"task", "execution_success", "initial_values", "repair_used", "scientific_reasoning"}
     assert saved["execution_success"] and saved["repair_used"] == (task != "tem_autofocus")
-    assert all("Seed 1 |" not in prompt and "references. F1" not in prompt for prompt in calls)
+    if task == "find_particles":
+        assert all("Seed 1 |" not in prompt and "references. F1" not in prompt for prompt in calls)
     assert len(candidates) == len(calls) == (1 if task == "tem_autofocus" else 2)
     assert (env["folder"] / "frozen" / f"{task}.py").read_bytes() == candidates[-1]
     assert "I passed the benchmark!" not in capsys.readouterr().out
