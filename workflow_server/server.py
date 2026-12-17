@@ -20,11 +20,13 @@ from pydantic import WithJsonSchema
 
 from .authoring import authoring
 from .authoring.read_spec import unpack
+from .authoring.server_trials import ServerTest, brief_step, cases_of, check_expect
 from .authoring.skill_source import Skills, open_skills
 from .core.runtime import Names, RunStatus, TraceEntry
 from .core.scope import Scope, plain
 from .graph.agents import Model
 from .graph.graph import Entry, run
+from .graph.ir import same_spec
 from .library.library import Library
 from .library.search import Finder
 from .microscopes.servers import Connected
@@ -35,6 +37,7 @@ from .utils.event_log import Event
 longest_wait = 100.0
 reads = {"readOnlyHint": True}
 Object = Annotated[Any, WithJsonSchema({"type": "object"})]
+Cases = Annotated[Any, WithJsonSchema({"anyOf": [{"type": "object"}, {"type": "array", "items": {"type": "object"}}]})]
 ServerList = Annotated[Any, WithJsonSchema({"type": "array", "items": {"type": "object"}})]
 services = {
     "workflows": {
@@ -46,7 +49,12 @@ services = {
         "list_runs": "list_runs",
         "list_blocks": "find_nodes",
     },
-    "skills": {"manage": "draft_workflow", "servers": "connected_servers"},
+    "skills": {
+        "manage": "draft_workflow",
+        "servers": "connected_servers",
+        "use_server": "use_server",
+        "test": "test_workflow",
+    },
     "servers": {"update": "set_connected_servers"},
 }
 Live = dict[str, Any]
@@ -54,7 +62,7 @@ Reply = authoring.Reply
 no_microscope = "this server was started without a microscope; the person must name its servers in the config"
 Call = MiddlewareContext[CallToolRequestParams]
 Next = CallNext[CallToolRequestParams, ToolResult]
-acting = {"run_workflow": "high", "stop_workflow": "low"}
+acting = {"run_workflow": "high", "test_workflow": "high", "stop_workflow": "low", "use_server": "low"}
 unlogged = {"set_connected_servers"}
 policy = (
     "Workflows written by agents run on the connected instruments without a separate approval here. An instrument's own server still applies its "
@@ -62,15 +70,17 @@ policy = (
 )
 instructions = (
     f"A library of microscope workflows. Each one is a graph whose nodes are microscope roles, calculations, tools of connected servers, agents or other workflows. "
-    f"1. find_nodes with the task. 2. If a workflow fits, run_workflow. 3. If none fits, read view_workflow with name {authoring.manual_name}, then draft_workflow, then run_workflow. {policy}"
+    f"1. find_nodes with the task. 2. If a workflow fits, run_workflow. 3. If none fits, read view_workflow with name {authoring.manual_name}, then draft_workflow, then test_workflow. "
+    f"To work on another instrument, use_server first. {policy}"
 )
 after_run = {
     RunStatus.DONE: "it ran without an error, which does not mean it did what the user asked. "
     "Compare each output with the user's goal, in the same unit (outputs are in metres, radians and seconds). "
     "Then tell the user the outputs, whether they meet the goal, and any setting in left_changed",
-    RunStatus.FAILED: "read error and last_steps. Fix the inputs, or patch the workflow with draft_workflow "
-    "and say in reason what was wrong. Then run it again",
-    RunStatus.STOPPED: "it was stopped. Do not start it again unless the user asks",
+    RunStatus.FAILED: "it has no outputs, so tell the user there is no result. Read error and last_steps. Fix the inputs, "
+    "or patch the workflow with draft_workflow and say in reason what was wrong. Then run it again",
+    RunStatus.STOPPED: "it was stopped and has no outputs. Tell the user it was stopped and give no result. "
+    "Do not start it again unless the user asks",
     RunStatus.REFUSED: "nothing was run. Tell the user the error",
 }
 
@@ -158,6 +168,8 @@ class RunQueue:
         self.problem = "" if open_scope else no_microscope
         self.looked = 0.0
         self.runs: dict[str, Live] = {}
+        self.tests: dict[str, ServerTest] = {}
+        self.chosen: str | None = None
 
     def ready(self, listed: list[Any] | None = None, needed: set[str] | None = None) -> Scope:
         """The open scope, connected again where that is needed. listed is an app's new list of servers."""
@@ -166,6 +178,7 @@ class RunQueue:
                 try:
                     if listed is not None:
                         self.scope.adopt(listed)
+                    self.choose(self.scope)
                     self.scope.refresh(needed)
                 except Exception:
                     self.drop()
@@ -173,6 +186,8 @@ class RunQueue:
                 scope = self.open_scope()
                 if listed is not None:
                     scope.adopt(listed)
+                    scope.refresh()
+                if self.choose(scope):
                     scope.refresh()
                 self.scope = scope
             self.roles, self.problem = set(self.scope.available()), getattr(self.scope, "problem", "")
@@ -183,6 +198,51 @@ class RunQueue:
             raise
         finally:
             self.looked = time.monotonic()
+
+    def choose(self, scope: Scope) -> bool:
+        """Give scope the server chosen with use_server. Returns whether that changed its choice."""
+        if self.chosen is None or not hasattr(scope, "chosen") or scope.chosen == self.chosen:
+            return False
+        scope.chosen = self.chosen
+        return True
+
+    def use(self, name: str) -> Reply:
+        """Choose the server whose roles and tools drafts and tests use from now on. An empty name goes back to the config."""
+        if not self.open_scope:
+            return authoring.fail(self.problem, "nothing was changed. Tell the user")
+        if self.busy():
+            return authoring.fail("a run or test is going", "nothing was changed. Wait for it, then call use_server again")
+        self.look(10.0, again=True)
+        names = [one["name"] for one in self.scope.status()] if hasattr(self.scope, "status") else []
+        if name and name not in names:
+            return authoring.fail(
+                f"there is no connected server {name!r}", f"nothing was changed. Servers: {', '.join(names) or 'none'}"
+            )
+        self.chosen = name
+        self.look(10.0, again=True)
+        found = servers_reply(self)
+        mine = next((one for one in found["servers"] if one["name"] == name), None)
+        if mine and not mine["roles"]:
+            found["note"] = f"{name} has no microscope roles; its tools are nodes named {name}.tool, and roles still go to the microscope"
+        names_of = sorted(card["name"] for card in self.scope.tools().values() if card["server"] == name)
+        return {
+            **found,
+            "using": name or found["microscope"],
+            "tools": names_of,
+            "next": "find_nodes with the task and these names gives their inputs. Then draft_workflow, then test_workflow",
+        }
+
+    def busy(self) -> str:
+        """The id of the run or test that has not ended yet, or ""."""
+        test = next((one.test_id for one in self.tests.values() if not one.ended.is_set()), "")
+        live = self.current()
+        return test or (live["run_id"] if live else "")
+
+    def in_use(self) -> str:
+        """The name of the server that drafts and tests use now."""
+        scope = self.scope
+        microscope = getattr(scope, "microscope", None)
+        return getattr(scope, "chosen", "") or (microscope.settings.name if microscope else getattr(scope, "kind", ""))
 
     def drop(self) -> None:
         """Close the open scope, if there is one, and forget it."""
@@ -242,18 +302,72 @@ class RunQueue:
         if not self.open_scope:
             return refused(self.problem, "nothing was run. Tell the user")
         with self.lock:
-            busy = self.current()
-            if busy:
+            going = self.busy()
+            if going:
                 return refused(
-                    f"run {busy['run_id']} of {busy['workflow']} is still going, and the microscope does one run at a time",
-                    f"nothing was run. Wait with workflow_status and run_id {busy['run_id']}, then call run_workflow again",
+                    f"run {going} is still going, and the microscope does one run at a time",
+                    f"nothing was run. Wait with workflow_status and run_id {going}, then call it again",
                 )
-            live = new_record(workflow, inputs)
-            self.runs[live["run_id"]] = live
-            for old in list(self.runs)[:-50]:
-                del self.runs[old]
+            live = self.add_run(workflow, inputs)
             self.worker.submit(self.work, live, workflow)
         return live
+
+    def add_run(self, workflow: Entry, inputs: Names) -> Live:
+        """A new live record, kept with the latest 50."""
+        live = new_record(workflow, inputs)
+        self.runs[live["run_id"]] = live
+        for old in list(self.runs)[:-50]:
+            del self.runs[old]
+        return live
+
+    def test(self, name: str, inputs: Any, trials: int, expect: str) -> ServerTest | Reply:
+        """Put a test of a draft in the queue: one run per case on the server in use. Returns it, or the answer that refuses it."""
+        try:
+            workflow = self.library.workflow(name).check()
+            cases = [workflow.check_inputs(case) or case for case in cases_of(unpack(inputs, "inputs"), trials)]
+            check_expect(str(expect or "").strip(), workflow)
+        except (KeyError, ValueError, TypeError) as problem:
+            return refused(authoring.say(problem), "nothing was run. Fix this and call test_workflow again")
+        if not self.open_scope:
+            return refused(self.problem, "nothing was run. Tell the user")
+        last = next((one for one in reversed(self.tests.values()) if one.workflow == name), None)
+        same = last and same_spec(last.spec, workflow.spec) and last.expect == str(expect or "").strip()
+        if same and last.cases == cases and not last.passed and not last.stopping:
+            return refused(
+                f"{name} has not changed since test {last.test_id}, which did not pass",
+                "nothing was run. Patch the draft with draft_workflow first, then test it again",
+            )
+        with self.lock:
+            going = self.busy()
+            if going:
+                return refused(
+                    f"run {going} is still going, and the microscope does one run at a time",
+                    f"nothing was run. Wait with workflow_status and run_id {going}, then call it again",
+                )
+            test = ServerTest(name, self.in_use(), cases, str(expect or "").strip(), workflow.spec, last and last.spec)
+            self.tests[test.test_id] = test
+            for old in list(self.tests)[:-20]:
+                del self.tests[old]
+            self.worker.submit(self.work_test, test, workflow)
+        return test
+
+    def work_test(self, test: ServerTest, workflow: Entry) -> None:
+        """Do each run of a test in the worker thread, then keep a test that did not pass as a try."""
+        try:
+            for case in test.cases:
+                if test.stopping:
+                    break
+                with self.lock:
+                    live = self.add_run(workflow, case)
+                    test.runs.append(live)
+                self.work(live, workflow)
+                test.server = self.in_use() or test.server
+            if not test.passed:
+                self.library.add_trial(self.library, test.workflow, test.verdict())
+        except Exception as problem:
+            test.problem = authoring.say(problem)
+        finally:
+            test.ended.set()
 
     def work(self, live: Live, workflow: Entry) -> None:
         """Do one run in the worker thread, and fill in its live record."""
@@ -265,11 +379,13 @@ class RunQueue:
                 scope.calls.clear()
                 if live["stopping"]:
                     scope.stop_flag.set()
+            live.update(hash=workflow.hash(), backend=scope.kind)
+            self.library.save_run(live)
             record = run(
                 workflow,
                 scope,
                 live["inputs"],
-                on_event=live["trace"].append,
+                on_event=partial(self.heard, live),
                 run_id=live["run_id"],
                 model=self.model,
                 remember=self.remember,
@@ -287,17 +403,36 @@ class RunQueue:
                     if part and part not in live["error"]
                 )
             )
+            if "hash" in live:
+                self.library.save_run({**live, "seconds": round(time.time() - live["started"], 2)})
         finally:
             live.setdefault("seconds", round(time.time() - live["started"], 2))
             live["ended"].set()
 
-    def find(self, run_id: str) -> Live:
-        """The live record of a run, or its saved record. Raises KeyError for an unknown run_id."""
-        return self.runs.get(run_id) or self.library.run_record(run_id)
+    def heard(self, live: Live, entry: TraceEntry) -> None:
+        """Add a trace entry to a run, and save the trace at most every 5 seconds, so a restart does not lose the run."""
+        live["trace"].append(entry)
+        if time.time() - live.get("saved", 0.0) >= 5.0:
+            live["saved"] = time.time()
+            self.library.save_progress(live["run_id"], live["trace"], live["saved"] - live["started"])
 
-    def stop(self, run_id: str) -> Live:
-        """Ask a run to stop before its next instrument call."""
+    def find(self, run_id: str) -> Live | ServerTest:
+        """A test, the live record of a run, or its saved record. Raises KeyError for an unknown run_id."""
+        if run_id in self.tests:
+            return self.tests[run_id]
+        if run_id in self.runs:
+            return self.runs[run_id]
+        self.library.end_lost_runs()
+        return self.library.run_record(run_id)
+
+    def stop(self, run_id: str) -> Live | ServerTest:
+        """Ask a run, or a test and its current run, to stop before the next instrument call."""
         record = self.find(run_id)
+        if isinstance(record, ServerTest):
+            record.stopping = True
+            if record.runs:
+                self.stop(record.runs[-1]["run_id"])
+            return record
         with self.lock:
             if "ended" in record and not record["ended"].is_set():
                 record["stopping"] = True
@@ -324,15 +459,6 @@ class RunQueue:
         }
 
 
-def brief_step(entry: TraceEntry) -> Names:
-    """A trace entry without its time, with its values cut short."""
-    return {
-        key: plain(value, 4) if key in ("given", "gave") else value
-        for key, value in entry.items()
-        if key != "seconds"
-    }
-
-
 def reply(record: Live, runner: RunQueue | None = None, wait_s: float = 0.0) -> Reply:
     """What run_workflow and workflow_status say about a run, after waiting up to wait_s for it to end."""
     ended = record.get("ended")
@@ -353,8 +479,10 @@ def reply(record: Live, runner: RunQueue | None = None, wait_s: float = 0.0) -> 
         "started": record["started"],
         "inputs": plain(record["inputs"], 8),
     }
-    if record.get("outputs"):
-        out["outputs"] = plain(record["outputs"], 8)
+    if record.get("outputs") or state == RunStatus.DONE:
+        out["outputs"] = plain(record.get("outputs") or {}, 8)
+    elif state in (RunStatus.FAILED, RunStatus.STOPPED):
+        out["outputs"] = "none: the run did not finish"
     if record["error"]:
         out["error"] = record["error"]
     if trace and state != RunStatus.DONE:
@@ -378,6 +506,12 @@ def reply(record: Live, runner: RunQueue | None = None, wait_s: float = 0.0) -> 
     if state == RunStatus.FAILED:
         out["last_steps"] = [brief_step(entry) for entry in trace[-3:]]
     return {**out, "next": after_run.get(state, "")}
+
+
+def test_reply(test: ServerTest, runner: RunQueue, wait_s: float = 0.0) -> Reply:
+    """What test_workflow and workflow_status say about a test, after waiting up to wait_s for it to end."""
+    test.ended.wait(max(0.0, min(float(wait_s), longest_wait)))
+    return test.reply(runner.progress() if not test.ended.is_set() else None)
 
 
 def start_log(library: Library, settings: Settings) -> None:
@@ -446,6 +580,7 @@ def servers_reply(runner: RunQueue) -> Reply:
     return {
         "ok": True,
         "microscope": scope.microscope.settings.name if getattr(scope, "microscope", None) else None,
+        "chosen": runner.chosen or None,
         "problem": runner.problem,
         "servers": scope.status() if hasattr(scope, "status") else [],
     }
@@ -455,10 +590,12 @@ def add_tools(server: FastMCP, library: Library, settings: Settings, instance: s
     """Add the tools: describe the server, search, read and write workflows, run them, and set the servers."""
     runner, skills = server.runner, server.skills
 
-    def answer(find: Callable[[str], Live], run_id: str, wait_s: float) -> Reply:
-        """The reply about the run that find gives, or what to do for an unknown run_id."""
+    def answer(find: Callable[[str], Live | ServerTest], run_id: str, wait_s: float) -> Reply:
+        """The reply about the run or test that find gives, or what to do for an unknown run_id."""
         try:
-            return reply(find(run_id), runner, wait_s)
+            found = find(run_id)
+            tell = test_reply if isinstance(found, ServerTest) else reply
+            return tell(found, runner, wait_s)
         except KeyError as problem:
             return authoring.fail(authoring.say(problem), "call list_runs for the run ids")
 
@@ -524,19 +661,30 @@ def add_tools(server: FastMCP, library: Library, settings: Settings, instance: s
 
     @server.tool(output_schema=None, annotations=reads)
     def workflow_status(run_id: str = "", wait_s: float = 30.0) -> dict:
-        """See how a run is going, or its result. It waits up to wait_s seconds (at most 100) for the run to end."""
+        """See how a run or test is going, or its result. It waits up to wait_s seconds (at most 100) for it to end."""
         return answer(runner.find, run_id, wait_s)
 
     @server.tool(output_schema=None)
     def stop_workflow(run_id: str = "") -> dict:
-        """Stop a run before its next instrument call. Settings the workflow promised to restore are put back."""
+        """Stop a run or test before its next instrument call. Settings the workflow promised to restore are put back."""
         return answer(runner.stop, run_id, 15.0)
+
+    @server.tool(output_schema=None)
+    def test_workflow(
+        name: str = "", inputs: Cases = None, trials: int = 3, expect: str = "", wait_s: float = 30.0
+    ) -> dict:
+        """Test a draft on the server in use: trials runs, or one per object when inputs is a list. expect is the goal as a
+        condition on the outputs, such as "abs(defocus_m) < 5e-8". Each run gets a reason and a trace; repair, then test again."""
+        synced(library, skills)
+        started = runner.test(name, inputs, trials, expect)
+        return test_reply(started, runner, wait_s) if isinstance(started, ServerTest) else started
 
     @server.tool(output_schema=None, annotations=reads)
     def list_runs(limit: int = 10, name: str = "") -> dict:
         """List the latest runs, newest first. name keeps the runs of one workflow."""
         live = [record for record in reversed(runner.runs.values()) if not name or record["workflow"] == name]
         known = {record["run_id"] for record in live}
+        library.end_lost_runs()
         rows = live + [row for row in library.runs(name or None, max(1, limit)) if row["run_id"] not in known]
         rows = sorted(rows, key=lambda row: -row["started"])[: max(1, limit)]
         return {"ok": True, "runs": [listed_run(row) for row in rows]}
@@ -546,6 +694,12 @@ def add_tools(server: FastMCP, library: Library, settings: Settings, instance: s
         """List the servers whose tools a workflow can use as nodes, with their state, and which one is the microscope."""
         runner.look(10.0, again=True)
         return servers_reply(runner)
+
+    @server.tool(output_schema=None)
+    def use_server(name: str = "") -> dict:
+        """Choose the connected server to draft and test on. With roles it becomes the microscope; without, its tools are added.
+        An empty name goes back to the config's microscope."""
+        return runner.use(str(name or "").strip())
 
     @server.tool(output_schema=None)
     def set_connected_servers(servers: ServerList = None) -> dict:

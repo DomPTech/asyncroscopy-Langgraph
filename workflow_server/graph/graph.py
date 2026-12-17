@@ -21,14 +21,29 @@ from ..core.expressions import (
     source_of,
     to_python,
 )
+from ..core.image_nodes import ImagingScope
 from ..core.particle_scope import Survey, scope_for_workflow, survey_ports
 from ..core.roles import NodeKind, Rule, Rules, ScopeError, ValueType, check_args, check_value, roles, types
 from ..core.runtime import END, START, Flow, Names, Node, Run, RunRecord, TraceEntry, run_record
+from ..core.scope import DirectScope
 from ..utils import event_log
 from ..utils.event_log import Event
 from .agents import converse
 from .checks import close_to, edge_problems, is_number, is_whole, name_rule, rule_problems, unit_problems
-from .ir import Branch, Link, NodeSpec, Spec, Switch, arrows, node_spec, reach, reachable, restored, routes
+from .ir import (
+    Branch,
+    Link,
+    NodeSpec,
+    Route,
+    Spec,
+    Switch,
+    arrows,
+    node_spec,
+    reach,
+    reachable,
+    restored,
+    routes,
+)
 from .tools import tool_inputs, tool_outputs
 
 workflow_keys = {"name", "description", "inputs", "nodes", "edges", "outputs", "restore", "max_seconds"}
@@ -802,9 +817,20 @@ class Workflow(Entry):
                 bad += self._read_problems(name, first)
                 early = at in reach(START, made, without=name) or (name == at and not after)
                 if early and not inside_first:
-                    read = f"{name}.{first}" if first else name
-                    bad.append(f"{name} may not have run yet; use first({read}, another value)")
+                    bad.append(self._early_read(name, first, at, made))
         return [f"{where}: {problem}" for problem in bad]
+
+    @staticmethod
+    def _early_read(name: str, output: str | None, at: str, made: list[Route]) -> str:
+        """The fix for a read of a node that may not have run: the order when it never runs first, else first()."""
+        if at not in reach(name, made) and name in reach(at, made):
+            return (
+                f"{name} runs after {at}, so it has no output yet. Give the run order as edges, from start to end, "
+                f'with {name} before {at}, such as ["{name}", "{at}"]. The order of nodes can be lost on the way '
+                "to the server; edges keep it"
+            )
+        read = f"{name}.{output}" if output else name
+        return f"{name} may not have run yet; use first({read}, another value)"
 
     def _read_problems(self, name: str, output: str | None) -> list[str]:
         """The problem when node name has no such output."""
@@ -926,6 +952,11 @@ def run(
         raise ScopeError(problem)
     run_id = run_id or uuid.uuid4().hex[:12]
     scope = scope_for_workflow(scope, workflow)
+    if type(scope) is DirectScope and any(one.name == "find_particles" for one in workflow.tree()):
+        imaging = ImagingScope(scope.m)
+        imaging.stop_flag, imaging.lock, imaging.calls = scope.stop_flag, scope.lock, scope.calls
+        imaging.address = scope.address
+        scope = imaging
     job = Job(scope, float(max_seconds or workflow.max_seconds or 600), on_event, model, remember, run_id)
     with event_log.during(run_id=run_id) as used:
         record = run_record(job, workflow, inputs, workflow.outside(), run_id, hash=workflow.hash())

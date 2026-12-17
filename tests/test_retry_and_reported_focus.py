@@ -12,7 +12,7 @@ def test_each_retry_lowers_the_magnification():
     scope = OpticsScope()
     scope.spots = np.empty((0, 2))
     scope.state["optics.intensity"]["intensity"] = 0.65
-    shelf.workflow("tem_autofocus").run(scope)
+    shelf.workflow("tem_autofocus_two_axes").run(scope)
     shelf.close()
     tries = [
         c["args"]["magnification"]

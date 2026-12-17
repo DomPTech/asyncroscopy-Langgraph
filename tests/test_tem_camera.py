@@ -36,11 +36,11 @@ def test_four_input_wrapper_preserves_the_tem_choice():
     from workflow_server.authoring.notebook import select_particle_mode
     from workflow_server.export.export import assemble
 
-    lib = Drafts(Library(":memory:"))
+    lib = Drafts(Library(":memory:"), shipped=True)
     try:
         select_particle_mode(lib, "TEM")
         keys = ["smallest_m", "largest_m", "aspect_low", "aspect_high"]
-        inner = lib.spec("find_particles")
+        inner = lib.spec("find_particles_reference")
         assert inner["inputs"]["mode"]["choices"] == ["TEM"]
         lib.create(
             dict(
@@ -48,7 +48,7 @@ def test_four_input_wrapper_preserves_the_tem_choice():
                 description="Camera-only wrapper",
                 inputs={k: inner["inputs"][k] for k in keys},
                 nodes={
-                    "measure": {"workflow": "find_particles", "with": {k: "{inputs." + k + "}" for k in keys}}
+                    "measure": {"workflow": "find_particles_reference", "with": {k: "{inputs." + k + "}" for k in keys}}
                 },
                 edges=[["start", "measure"], ["measure", "end"]],
                 outputs={"found": "{measure.found}", "count": "{measure.count}"},

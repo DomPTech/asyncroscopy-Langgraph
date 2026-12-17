@@ -26,6 +26,11 @@ Spec = dict[str, Any]
 Link = tuple[str, str]
 
 
+def same_spec(old: Spec, new: Spec) -> bool:
+    """Whether two specs are the same workflow. Dict equality misses the node order, which sets the run order."""
+    return old == new and list(old.get("nodes") or {}) == list(new.get("nodes") or {})
+
+
 def bare(text: str) -> str:
     """An expression without its braces, if it has them."""
     return text[1:-1] if is_expression(text) else text

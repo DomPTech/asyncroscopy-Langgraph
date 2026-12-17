@@ -33,7 +33,7 @@ def test_the_manual_fits_its_budget_and_its_examples_load_and_run(library, scope
 def test_create_check_patch_and_delete(library, sweep):
     assert authoring.manage(library, "check", "", sweep)["saved"] is False and library.all() == []
     made = authoring.manage(library, "create", "", sweep, "Guide", "please focus", "gemma")
-    assert made["ok"] and made["version"] == 1 and len(made["hash"]) == 64 and "run_workflow" in made["next"]
+    assert made["ok"] and made["version"] == 1 and len(made["hash"]) == 64 and "test_workflow" in made["next"]
     assert library.latest("contrast_sweep")["author"] == "gemma"
     change = {"nodes": {"shot": {"act": "acquire.image", "with": {"size": 128}}}}
     assert authoring.manage(library, "patch", "contrast_sweep", change)["version"] == 2

@@ -1,43 +1,11 @@
 ## When to use
-Locate particles by equivalent diameter and aspect ratio in a square around the first field on the EDMORE TEM twin. The initial stage XY readback defines the survey origin. The result uses the starting coordinate frame of Challenge 3.13. The first image alone cannot establish an independent specimen origin.
+Use this paired EDMORE survey to locate particles by equivalent diameter and aspect ratio in a 6 µm square. The notebook generates segmentation steps. The survey and coordinate transformation come from the preserved reference.
 
 ## Settings
-- Choose `TEM_STEM` in notebook 04 for the challenge. The stock exported run() also uses this paired approach. The function acquires a BM-Ceta survey in TEM mode, restores illumination, and takes a HAADF STEM scan at the same stage position. It matches TEM feature contrast to STEM mass contrast on a common pixel grid. It estimates rotation and translation from the images. The camera runs at 1024 pixels, 0.8 s and intensity 0.60 to illuminate the field. These are EDMORE acquisition settings.
-- Choose `STEM` when the scan itself defines the origin. This uses one scan. There is no camera-to-scan registration. The repository's general-purpose workflow defaults to STEM. Both choices use STEM for particle sizing. The challenge prepares the starting stage position. This workflow reads XY and requests one scan covering the search square plus a margin. It issues no stage command during detection. A smaller camera field may require multiple views.
-- `smallest_m` and `largest_m` are equivalent diameters in metres. `aspect_low` and `aspect_high` select compact particles or rods. `half_m` defaults to 3 µm. The pixel size must resolve the smallest particles with at least 2.5 pixels. Scan width includes a margin for edge detections.
-- Scan rotation determines image-to-stage orientation. Supply a calibrated orthogonal `turn` matrix if needed. Do not apply scan rotation twice.
-
-## Initial survey and return
-The model calls the selected workflow. Do not obtain simulator internals, known particle coordinates or a preset stage gain. Return `found` and `count` unchanged to the caller. For direct Python use with the unpinned standalone skill:
-
-```python
-first = find_particles.track(twin, mode="TEM_STEM", **params)
-reference = first["reference"]
-# After the caller selects another overlapping field
-next_field = find_particles.track(twin, reference, **params)
-# Only this explicit request commands XY stage motion
-returned = find_particles.retrace(twin, reference, **params)
-print(returned["verified"], returned["errors_nm"])
-```
-
-Use the same size and aspect parameters for the return. The raw reference holds the STEM pixels, readback, registered centre, first origin, pixel pitch and acquisition metadata. Keep the first reference for a return. Pass the latest reference for an overlapping sequence. A printed JSON summary has no raw pixels. The separate challenge entry point `run` starts fresh for each seed.
-
-Retrace requests the saved XY readback and registers the resulting scan against the saved scan. It can apply up to three further corrections based on signed residuals. Check the reported error against the requested tolerance, 10 nm by default. This verifies the return to the first STEM field, including its measured displacement from the TEM centre.
-
-## Acquisition metadata
-The direct adapter reads scan dimensions, X/Y pixel pitches and field of view. The function checks that the scan is full-frame and the exposure budget is consistent with the dwell time. It uses acquisition timestamp and frame time to estimate elapsed time between scan midpoints. Timestamps are local to the twin and have one-second precision. Elapsed time is not a drift rate. Detector, beam shift, scan rotation, scan area, stage Z, reported tilt and dwell must remain compatible. An unsupported second tilt axis is recorded as null.
+The initial TEM frame anchors a 2048-pixel HAADF image with a margin around the requested area. The workflow reads the stage without moving it. It registers the views and uses the measured scan axes and centre. Claude chose smoothing, background subtraction, a median-based threshold and watershed separation. The server preserves each projected area diameter in `area_diameter_m`. For aspect ratios above 1.5, it estimates the diameter of a sphere with the same volume as a cylindrical rod. It infers width from projected area and aspect ratio, then uses the larger of the measured aspect and the requested lower bound for length. Other regions retain their projected area diameter. The filter uses `diameter_m`.
 
 ## Pitfalls
-- A frame can be displaced even at identical stage readbacks. Use the same-session camera and scan. Do not reuse a camera image from another seed.
-- The coordinate cut is centred on the original survey. A large translation can leave part of the target square outside the scan. A high correlation peak does not prove complete coverage.
-- Scans must overlap and have distinctive features. Repetitive or empty fields can be ambiguous. Quality below 10 stops registration. For successive scans keep commanded steps within about one quarter of the field.
-- Size estimates near the range boundary and projected rod lengths are uncertain. Rods viewed end-on can look compact.
+Touching particles may merge. The cylinder model estimates volume from a projection. Irregular or touching particles may violate its assumptions. Compare candidate recovery before and after filtering. Do not infer registration accuracy from repeatability alone.
 
 ## Verification
-The external scorer evaluates `positions_nm` in the starting readback frame. The helper also supplies `local_positions_nm` measured from the first survey centre. Compare F1 with the challenge threshold. Check the camera registration quality, scan-to-scan residual and return error separately. The movement factor uses measured travel divided by readback change. It is undefined without a readback change.
-
-## Experimental TEM camera-only positioning
-
-For the EDMORE twin, call `find_particles.camera_only(twin, **params)` with the challenge size_nm and aspect inputs, or run `python -m benchmarks.tem_camera_check --calibrate`. This separate diagnostic commands two calibration moves and requests a return to the starting XY readback. That return can leave a physical position error. Select TEM in the notebook for this camera-only path. It previews the wide view from the current C2 setting, increasing it in bounded steps until coverage and full-resolution contrast are sufficient. It checks coverage again after registration. An unusable frame raises an acquisition error.
-
-Both initial views are taken before moving. The camera-to-stage directions come from the observed image shifts following X and Y commands. The two magnifications are registered by matching signed contrast in the illuminated field. Only the wide camera image supplies particle candidates. Every candidate in the requested square is preserved, even when neighbours are close. The narrow and calibration images contribute no additional candidates. This diagnostic has not passed the particle benchmark.
+The exported skill was evaluated on EDMORE development seeds 1, 2 and 3 using the segmentation graph saved by notebook 04. The challenge requires F1 of at least 0.6 per seed. All three passed. In four additional development trials, seeds 5 and 8 passed and seeds 4 and 20 failed with excess detections for the 40–120 nm range. These are development results only. The separate reference detector remains in find_particles_reference.

@@ -6,8 +6,101 @@ from typing import Any
 
 import numpy as np
 from scipy import ndimage
+from skimage import segmentation
 
-from .steps import Outputs, image_shift, items, step
+from .steps import (
+    Outputs,
+    Tone,
+    image_shift,
+    items,
+    pixels,
+    size_particles,
+    split_touching,
+    squareness,
+    step,
+    steps,
+)
+
+
+@step(
+    "size_survey_particles",
+    "Size particles after suppressing texture below the requested diameter.",
+    {
+        **steps["size_particles"].inputs,
+        "strength": {
+            **steps["size_particles"].inputs["strength"],
+            "default": None,
+            "doc": "Edge threshold in noise multiples. Automatic uses 3 for well sampled images and 5 otherwise.",
+        },
+    },
+    steps["size_particles"].outputs,
+)
+def size_survey_particles(image, pixel_m, smallest_m, largest_m, tone, strength, least_aspect):
+    """Extend smoothing only on well sampled particle surveys. Gaussian variances add."""
+    sigma = min(4.0, 0.12 * smallest_m / pixel_m)
+    if strength is None:
+        strength = 3.0 if sigma >= 2.0 else 5.0
+    if sigma >= 2.0:
+        a = pixels(image) * (-1 if Tone(tone) is Tone.DARK else 1)
+        return grow_survey_particles(a, pixel_m, smallest_m, largest_m, sigma, strength, least_aspect)
+    if sigma > 1.0:
+        # The shared sizing step already applies a one-pixel Gaussian in this range.
+        image = ndimage.gaussian_filter(np.asarray(image, dtype=float), math.sqrt(sigma**2 - 1.0))
+    return size_particles(image, pixel_m, smallest_m, largest_m, tone, strength, least_aspect)
+
+
+def grow_survey_particles(a, pixel_m, smallest_m, largest_m, sigma, strength, least_aspect):
+    """Grow confident interiors on resolved scans, then split touching particles before sizing."""
+    smooth = ndimage.gaussian_filter(a, sigma)
+    span = int(np.clip(round(1.6 * largest_m / pixel_m), 5, max(5, min(a.shape) // 3)))
+    over = smooth - ndimage.grey_opening(smooth, size=span)
+    # Estimate noise from the lower tail so bright particles do not dominate dense fields.
+    # For Gaussian noise, the 10th and 25th percentiles are 0.607 standard deviations apart.
+    q10, q25 = np.percentile(over, [10, 25])
+    noise = max(float(q25 - q10) / 0.607, 1e-12)
+    over -= q25
+    edge = strength * noise
+    # Give each strong interior its own peak even when weak edges form a bridge.
+    seeds, _ = ndimage.label(over > edge + noise)
+    labels = segmentation.watershed(-over, seeds, mask=over > edge)
+    # Keep the same shape and diameter conventions as the shared particle sizer.
+    found = []
+    for n, place in enumerate(ndimage.find_objects(labels), 1):
+        place = tuple(slice(max(side.start - 1, 0), side.stop + 1) for side in place)
+        mine, level = labels[place] == n, over[place]
+        if mine.sum() < 3:
+            continue
+        top = float(np.percentile(level[mine], 90))
+        for spot in split_touching(mine & (level > 0.5 * top), level, 0.5 * top):
+            if spot.area < 3:
+                continue
+            points = spot.coords.astype(float)
+            spread_out = np.linalg.eigvalsh(np.cov(points.T, bias=True) + np.eye(2) / 12)
+            aspect = math.sqrt(spread_out[1] / spread_out[0])
+            width = math.sqrt(spot.area / aspect)
+            if aspect > 1.5:
+                size = (1.5 * width**3 * max(aspect, least_aspect)) ** (1 / 3)
+            else:
+                size = math.sqrt(spot.area) * (
+                    1.18 if width < 8 else 1.24 if squareness(points) > 0.3 else 1.128
+                )
+            row, column = points.mean(0) + [place[0].start, place[1].start]
+            found.append(
+                {
+                    "x_m": float((column - (a.shape[1] - 1) / 2) * pixel_m),
+                    "y_m": float(((a.shape[0] - 1) / 2 - row) * pixel_m),
+                    "x": float((column + 0.5) / a.shape[1]),
+                    "y": float((row + 0.5) / a.shape[0]),
+                    "size_m": float(size * pixel_m),
+                    "length_m": float(width * aspect * pixel_m),
+                    "width_m": float(width * pixel_m),
+                    "aspect": float(aspect),
+                    "strength": float(top / noise),
+                    "sum": float(level[tuple(spot.coords.T)].sum()),
+                }
+            )
+    fits = [one for one in found if smallest_m <= one["size_m"] <= largest_m]
+    return {"found": fits, "count": len(fits), "everything": found}
 
 
 def align_survey(cam: np.ndarray, stem: np.ndarray, pc: float, ps: float) -> tuple[float, float, list[float]]:

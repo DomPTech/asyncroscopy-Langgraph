@@ -45,18 +45,28 @@ def connect_twin(url: str, tiled: str, ask: Callable[[str], str] = input) -> Twi
 def prepare_scan(library: Library, url: str, tiled: str) -> None:
     """Change find_particles in library for the simulator, which has no beam controls, and check that it can run there."""
     with closing(connect_twin(url, tiled)) as scope:
-        spec = library.spec("find_particles")
+        spec = library.spec("find_particles_reference")
         # The particle twin provides an illuminated simulated detector without beam controls.
         del spec["nodes"]["lit"]
         spec["edges"] = [[a, "here" if b == "lit" else b] for a, b in spec["edges"] if a != "lit"]
         spec["restore"].remove("beam.blank")
         spec["inputs"]["detector"]["default"] = "haadf"
         spec["description"] = "Find particles in one HAADF scan on the simulated stage."
-        library.delete("find_particles")
+        if getattr(scope, "native_field", False):
+            field = scope._receive("get_fov", ["value"])["value"]
+            spec["inputs"]["half_m"]["default"] = field / 2
+            spec["inputs"]["size"]["default"] = 512  # SCAN default, checked against actual image
+            spec["inputs"]["dwell_s"]["default"] = scope._receive("get_dwell_time", ["value"])["value"]
+            spec["nodes"]["scan"]["with"]["fov_m"] = "{2 * inputs.half_m}"
+            spec["nodes"]["fine"]["with"]["ok"] = (
+                "{2 * inputs.half_m / inputs.size <= inputs.smallest_m / 2.5}"
+            )
+            spec["restore"].remove("optics.fov")
+        library.delete("find_particles_reference")
         library.create(
             spec, "Pass diameter and aspect ranges unchanged. Use scan pixel size. No official score."
         )
-        workflow = library.workflow("find_particles")
+        workflow = library.workflow("find_particles_reference")
         if problem := why_not(workflow, scope, None):
             raise ScopeError(
                 " ".join([problem, *(scope.missing[r] for r in workflow.roles() if r in scope.missing)])
@@ -108,12 +118,14 @@ def scan_trial(
         trial.code = workflow.hash().encode()
         if previous and previous.code == trial.code:
             raise ValueError("Repair did not change the workflow.")
-        if (
-            not any(w.name == "find_particles" for w in workflow.tree())
+        if getattr(library, "independent_imaging", False):
+            library.validate(workflow.spec)
+        elif (
+            not any(w.name == "find_particles_reference" for w in workflow.tree())
             or workflow.agents()
             or workflow.outside()
         ):
-            raise ValueError("Call find_particles without other agents or external tools.")
+            raise ValueError("Call find_particles_reference without other agents or external tools.")
         with closing(connect_twin(url, tiled)) as scope:
             record = workflow.run(scope, find_particles_inputs(params))
         if record["status"] != "done":

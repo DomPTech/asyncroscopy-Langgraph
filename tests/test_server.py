@@ -140,3 +140,18 @@ def test_mistakes_and_failures_are_answers_and_not_errors(bench):
     bench.scopes[-1].fail_on = None
     assert reply["state"] == "failed" and reply["at_node"] == "shot"
     assert "broken on purpose" in reply["last_steps"][-1]["error"] and len(json.dumps(reply)) < 3000
+
+
+
+def test_a_run_the_server_lost_in_a_restart_is_marked_failed(tmp_path):
+    library = Library(tmp_path / "library.db", seed=False)
+    started = time.time() - 700
+    record = {"run_id": "lost", "workflow": "w", "hash": "h", "backend": "bench", "inputs": {}, "outputs": {}}
+    library.save_run({**record, "status": "running", "error": "", "started": started})
+    library.save_progress("lost", [{"node": "scan"}], 30.0)
+    library.end_lost_runs(600)
+    lost = library.run_record("lost")
+    assert lost["status"] == "failed" and "server stopped" in lost["error"] and lost["trace"] == [{"node": "scan"}]
+    library.save_run({**record, "run_id": "going", "status": "running", "error": "", "started": time.time()})
+    library.end_lost_runs(600)
+    assert library.run_record("going")["status"] == "running"

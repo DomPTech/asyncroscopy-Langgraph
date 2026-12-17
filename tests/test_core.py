@@ -28,7 +28,7 @@ def with_focus(defocus):
         (lambda s: s["nodes"]["shot"]["with"].update(sise=3), "has no input 'sise'"),
         (lambda s: s["nodes"]["shot"]["with"].update(size=3), "below its minimum"),
         (lambda s: s["nodes"]["focus"].update({"with": {}}), "needs defocus_m"),
-        (with_focus("{best.x}"), "may not have run yet"),
+        (with_focus("{best.x}"), "best runs after focus"),
         (with_focus("{plan.value}"), "has no output 'value'"),
         (with_focus("{inputs.nothing}"), "there is no input"),
         (with_focus("{open('x')}"), "cannot call open"),
@@ -191,3 +191,21 @@ def test_the_stage_matrix_undoes_a_rotation():
     )
     found = placed["found"][0]
     assert found["stage_x_m"] == pytest.approx(1.1e-6) and found["stage_y_m"] == pytest.approx(2e-7)
+
+
+
+def test_a_read_listed_before_its_node_asks_for_the_order_not_first():
+    """A model's draft that listed each mean before its scan. The fix is the order, so the check must say so."""
+    spec = {
+        "description": "Scan at two fields of view and give the mean of each.",
+        "nodes": {
+            "mean1": {"step": "contrast", "with": {"image": "{scan1.image}"}},
+            "mean2": {"step": "contrast", "with": {"image": "{scan2.image}"}},
+            "scan1": {"act": "acquire.scan", "with": {"fov_m": 1e-6}},
+            "scan2": {"act": "acquire.scan", "with": {"fov_m": 2e-6}},
+        },
+        "outputs": {"a": "{mean1.mean}", "b": "{mean2.mean}"},
+    }
+    found = Workflow(spec).problems()
+    assert any('["scan1", "mean1"]' in problem for problem in found), found
+    assert not any("use first(" in problem for problem in found), found

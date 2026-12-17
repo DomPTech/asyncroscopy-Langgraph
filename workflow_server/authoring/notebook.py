@@ -14,6 +14,7 @@ from typing import Any
 
 from ..export.challenge import Task
 from ..export.export import assemble
+from ..graph.ir import same_spec
 from ..library.library import Library, Verdict
 from .proving import limits, miss
 
@@ -187,15 +188,15 @@ class Trial:
         )
 
 
-def select_particle_mode(library: Library, mode: str) -> str:
-    """Pin the survey mode in the notebook's in-memory particle workflow before export."""
+def select_particle_mode(library, mode):
+    """Pin a survey mode on the preserved particle reference in a temporary library."""
     mode = mode.strip().upper()
     if mode not in ("STEM", "TEM", "TEM_STEM"):
         raise ValueError("Choose TEM_STEM, STEM or TEM.")
     if library.path != ":memory:":
         raise ValueError("Select a survey mode in a fresh notebook library.")
-    spec = library.spec("find_particles")
-    guide = library.latest("find_particles")["guide"]
+    spec = library.spec("find_particles_reference")
+    guide = library.latest("find_particles_reference")["guide"]
     spec["inputs"]["mode"].update(default=mode, choices=[mode])
     if mode == "TEM":
         keys = ("smallest_m", "largest_m", "aspect_low", "aspect_high")
@@ -207,7 +208,7 @@ def select_particle_mode(library: Library, mode: str) -> str:
         spec["edges"] = [["start", "camera"], ["camera", "end"]]
         spec["outputs"] = {k: "{camera." + k + "}" for k in ("found", "count", "illumination")}
         spec["restore"] = []
-    library.delete("find_particles")
+    library.delete("find_particles_reference")
     library.create(spec, guide)
     return mode
 
@@ -255,9 +256,14 @@ def evaluate(
 def export_candidate(library: Library, task: str, name: str) -> str:
     """The skill file of the candidate. A find_particles draft must call the find_particles workflow when a mode is pinned."""
     text, report = assemble(task, library, name)
-    if task == "find_particles" and report and library.latest(task):
-        choices = library.spec(task)["inputs"]["mode"]["choices"]
-        if len(choices) == 1 and task not in report.workflows:
+    if (
+        task == "find_particles"
+        and report
+        and library.latest("find_particles_reference")
+        and not getattr(library, "independent_imaging", False)
+    ):
+        choices = library.spec("find_particles_reference")["inputs"]["mode"]["choices"]
+        if len(choices) == 1 and "find_particles_reference" not in report.workflows:
             raise ValueError("The draft must call the selected find_particles workflow.")
     return text
 
@@ -316,9 +322,9 @@ def changes(before: dict[str, Any] | None, after: dict[str, Any] | None) -> str:
         return "No candidate saved."
     if not before:
         return "Draft saved. Scientific outcome pending."
-    if before == after:
+    if same_spec(before, after):
         return "No changes to the saved graph."
-    old, new = (json.dumps(spec, sort_keys=True, indent=2).splitlines() for spec in (before, after))
+    old, new = (json.dumps(spec, indent=2).splitlines() for spec in (before, after))
     return "\n".join(difflib.unified_diff(old, new, "initial", "repair", lineterm=""))
 
 

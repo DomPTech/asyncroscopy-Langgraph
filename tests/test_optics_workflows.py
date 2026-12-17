@@ -82,7 +82,7 @@ def shelf():
 def test_autofocus_ends_in_focus_reports_it_and_puts_the_rest_back(shelf):
     scope = OpticsScope(height=8e-6)
     scope.state["optics.focus"]["defocus_m"] = 1.5e-6 - 8e-6
-    record = shelf.workflow("tem_autofocus").run(scope)
+    record = shelf.workflow("tem_autofocus_two_axes").run(scope)
     assert record["status"] == "done", record["error"]
     assert abs(scope.defocus()) < 3e-8
     assert record["outputs"]["focus_m"] == pytest.approx(scope.state["optics.focus"]["defocus_m"], abs=1e-12)
@@ -92,7 +92,7 @@ def test_autofocus_ends_in_focus_reports_it_and_puts_the_rest_back(shelf):
 
 def test_eucentric_height_moves_the_stage_and_not_the_lens(shelf):
     scope = OpticsScope(height=4e-5)
-    record = shelf.workflow("eucentric_height").run(scope)
+    record = shelf.workflow("eucentric_height_two_stage").run(scope)
     assert record["status"] == "done", record["error"]
     assert abs(scope.state["stage.move"]["z_m"]) < 1e-7 and scope.state["optics.focus"]["defocus_m"] == 0
 
@@ -138,7 +138,7 @@ def test_the_alignment_chain_works_on_a_misaligned_column(shelf, twin):
     twin.m.optics.unblank()
     truth(twin, "twin.randomize=4")
     spot = twin.m.optics.spot_size_index
-    record = shelf.workflow("center_c2_aperture").run(twin)
+    record = shelf.workflow("center_c2_by_diffraction").run(twin)
     assert record["status"] == "done", record["error"]
     now = json.loads(truth(twin))
     assert now["c2Aperture"] < 0.01 and abs(now["eucentricZ_um"]) < 0.5
@@ -147,3 +147,39 @@ def test_the_alignment_chain_works_on_a_misaligned_column(shelf, twin):
     record = shelf.workflow("tem_autofocus").run(twin)
     assert record["status"] == "done", record["error"]
     assert abs(json.loads(truth(twin))["defocus_nm"]) < 50
+
+
+
+@pytest.mark.parametrize("defocus", [-3e-6, -5e-7, 5e-7, 3e-6])
+def test_the_factory_autofocus_ends_in_focus_and_puts_the_rest_back(shelf, defocus):
+    scope = OpticsScope(height=0.0)
+    scope.state["optics.focus"]["defocus_m"] = defocus
+    record = shelf.workflow("tem_autofocus").run(scope)
+    assert record["status"] == "done", record["error"]
+    assert abs(scope.defocus()) < 5e-8
+    assert (
+        scope.state["optics.magnification"]["magnification"] == 1e5
+        and scope.state["optics.intensity"]["intensity"] == 0.45
+    )
+
+
+def test_disc_centre_follows_a_disc_that_is_cut_off_and_calls_a_dark_image_largest():
+    yy, xx = np.mgrid[:512, :512]
+    rng = np.random.default_rng(4)
+
+    def disc(x, y, radius):
+        return rng.poisson(800 / (1 + np.exp((np.hypot(xx - x, yy - y) - radius) / 2)) + 5)
+
+    small, large = (
+        steps["disc_centre"].run({"image": disc(300, 200, 60), "smoothing_px": 4.0}),
+        steps["disc_centre"].run({"image": disc(300, 200, 150), "smoothing_px": 4.0}),
+    )
+    assert small["lit"] and small["area"] < large["area"]
+    assert small["x"] == pytest.approx((300 - 0) / 512 - 0.5, abs=0.01)
+    assert small["y"] == pytest.approx(0.5 - 200 / 512, abs=0.01)
+    left, right = (
+        steps["disc_centre"].run({"image": disc(x, 256, 400), "smoothing_px": 4.0}) for x in (200, 320)
+    )
+    assert right["x"] > left["x"]  # a disc larger than the image still moves its centre the right way
+    dark = steps["disc_centre"].run({"image": np.zeros((128, 128)), "smoothing_px": 4.0})
+    assert dark == {"area": 1.0, "x": 0.0, "y": 0.0, "lit": False}

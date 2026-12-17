@@ -27,7 +27,7 @@ from .challenge import TASKS, Task, TaskBoundary
 from .codegen import flows_in, generate, identifier, named, reads, shake, step_seeds
 
 MODULES = ("roles", "expressions", "steps", "scope", "runtime")
-PARTICLE_MODULES = ("particle_survey", "tem_camera", "particle_scope")
+PARTICLE_MODULES = ("particle_survey", "tem_camera", "particle_scope", "image_nodes")
 ALLOWED_IMPORTS = {
     "abc", "ast", "dataclasses", "enum", "importlib", "json", "math", "operator", "threading", "time", "typing",
     "uuid", "numpy", "scipy", "skimage",
@@ -151,16 +151,26 @@ def file_header(task: Task, workflow: str, workflow_hash: str, sources: dict[str
     )
 
 
-def run_function(boundary: TaskBoundary, particle: bool, paired: bool) -> str:
+def scope_name(specs: dict[str, dict], design: bool) -> str:
+    """The scope class that a skill runs on. design says that a model chose the images itself, as notebook 04 asks."""
+    if not uses_particle_modules(specs):
+        return "DirectScope"
+    nodes = [node for spec in specs.values() for node in (spec.get("nodes") or {}).values()]
+    used = [step_module.steps[node["step"]] for node in nodes if node.get("step") in step_module.steps]
+    if not design and not any(step.work.__module__.endswith(".image_nodes") for step in used):
+        return "ParticleScope"
+    survey = any(survey_ports("act", node.get("act"), node.get("with") or {}) for node in nodes)
+    return "SurveyScope" if survey else "ImagingScope"
+
+
+def run_function(boundary: TaskBoundary, scope: str, paired: bool) -> str:
     """The skill's run function, which the scorer calls."""
-    scope = (
-        "ParticleScope(microscope), inputs, (Survey(),)" if particle else "DirectScope(microscope), inputs"
-    )
+    extensions = ", (Survey(),)" if scope in ("ParticleScope", "SurveyScope") else ""
     return (
         "def run(microscope: Any, **params: Any) -> dict[str, Any]:\n"
         f"    inputs = {boundary.inputs.__name__}(params)\n"
         + ('    inputs["mode"] = "TEM_STEM"\n' if paired else "")
-        + f"    record = run_flow(FLOW, {scope})\n"
+        + f"    record = run_flow(FLOW, {scope}(microscope), inputs{extensions})\n"
         '    if record["status"] != RunStatus.DONE:\n'
         "        raise RuntimeError(f\"{FLOW.name} {record['status']}: {record['error']}\")\n"
         f'    return {{**{boundary.result.__name__}(record["outputs"]), "outputs": plain(record["outputs"]),\n'
@@ -174,16 +184,19 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
     boundary = replace(TASKS[task], workflow=workflow_name) if workflow_name else TASKS[task]
     workflow, workflow_hash, code, flows = read_workflow(boundary.workflow, library)
     specs = {one.name: one.spec for one in flows}
+    design = getattr(library, "independent_imaging", False)
+    if design:
+        library.validate(specs[boundary.workflow])
     particle = uses_particle_modules(specs)
     mode = specs[boundary.workflow].get("inputs", {}).get("mode", {})
     paired = (
         particle
-        and boundary.workflow == "find_particles"
+        and boundary.workflow == "find_particles_reference"
         and set(mode.get("choices", [])) == {"TEM_STEM", "STEM"}
     )
     extras = (
         task == Task.FIND_PARTICLES
-        and boundary.workflow == "find_particles"
+        and boundary.workflow == "find_particles_reference"
         and "reference" in workflow.inputs
     )
     functions = list(dict.fromkeys([*boundary.helpers, boundary.inputs, boundary.result]))
@@ -197,8 +210,10 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
         "workflow": boundary.workflow,
         "workflow_hash": workflow_hash,
     }
+    if boundary.workflow == "find_particles_reference":
+        skill.update(name=boundary.workflow, description=specs[boundary.workflow]["description"])
     tail = f"FLOW = {identifier(boundary.workflow)}\nSKILL = {skill!r}\n\n\n" + run_function(
-        boundary, particle, paired
+        boundary, scope_name(specs, design), paired
     )
     if extras:
         tail += "\n\n" + PARTICLE_FUNCTIONS

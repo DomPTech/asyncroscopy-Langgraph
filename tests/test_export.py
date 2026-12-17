@@ -14,6 +14,7 @@ from fake_autoscript import FakeMicroscope, install
 from workflow_server.core.scope import DirectScope, plain
 from workflow_server.export.challenge import TASKS, Task, find_particles_inputs, raster_count_inputs
 from workflow_server.export.export import (
+    assemble,
     check_skill,
     export,
     workflow_specs,
@@ -76,11 +77,16 @@ def test_particle_support_is_isolated(skills):
     for task in Task:
         source = (skills / f"{task}.py").read_text(encoding="utf-8")
         particle = task == Task.FIND_PARTICLES
-        for module in ("particle_scope", "particle_survey", "tem_camera"):
+        for module in ("image_nodes", "particle_survey"):
             assert (f"workflow_server/{module}.py" in manifest[task]["sources"]) == particle
-        for helper in ("movement_factor", "camera_particles", "scan_metadata", "register_views"):
+        for helper in ("region_properties", "movement_factor", "register_views"):
             assert (f"def {helper}(" in source) == particle
-        assert ("acquire.tem_particles" in source) == particle
+        for helper in ("size_survey_particles", "size_particles", "camera_particles"):
+            assert task == Task.RASTER_COUNT or f"def {helper}(" not in source
+    assert manifest[Task.FIND_PARTICLES]["workflow"] == "find_particles"
+    source = (skills / "find_particles.py").read_text(encoding="utf-8")
+    assert "NodeKind.ACT, 'stage.move'" not in source and "NodeKind.ACT, 'acquire.tem_particles'" not in source
+    assert "SurveyScope(microscope), inputs, (Survey(),)" in source
 
 
 def test_workflows_with_agents_are_not_exported() -> None:
@@ -119,7 +125,7 @@ sys.meta_path.insert(0, Block())
 import pytest
 import fake_autoscript
 fake_autoscript.install(pytest.MonkeyPatch())
-spec = importlib.util.spec_from_file_location('skill', {str(skills / "find_particles.py")!r})
+spec = importlib.util.spec_from_file_location('skill', {str(Path(__file__).parents[1] / "references/find_particles_reference.py")!r})
 skill = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(skill)
 m = fake_autoscript.FakeMicroscope(5)
@@ -155,8 +161,6 @@ def test_a_skill_makes_the_same_calls_as_the_library(
     library = workbench()
     graph_scope = FakeMicroscope(7)
     inputs = boundary.inputs(PARAMS.get(task, {}))
-    if task == Task.FIND_PARTICLES:
-        inputs["mode"] = "TEM_STEM"
     record = library.workflow(boundary.workflow).run(DirectScope(graph_scope), inputs)
     library.close()
     file_scope = FakeMicroscope(7)
@@ -227,7 +231,7 @@ def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatc
     from fake_autoscript import Frame
 
     install(monkeypatch)
-    skill = load(skills / "find_particles.py")
+    skill = load(Path(__file__).parents[1] / "references/find_particles_reference.py")
     microscope = FakeMicroscope(12)
     pitch = 6.18e-6 / 2048
     signal = np.random.default_rng(40).uniform(200, 500, (256, 256))
@@ -252,3 +256,41 @@ def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatc
     assert calls == ["scan", "scan"]
     assert second["factor"] == pytest.approx(0.8, abs=0.01)
     assert second["centre_m"] == pytest.approx([1e-6 + 8 * pitch, -2e-6], abs=0.1 * pitch)
+
+
+
+def test_preserved_particle_reference_matches_its_graph():
+    source, report = assemble(Task.FIND_PARTICLES, workflow_name="find_particles_reference")
+    reference = Path(__file__).parents[1] / "references" / "find_particles_reference.py"
+    assert reference.read_text(encoding="utf-8") == source
+    assert report.workflow == "find_particles_reference"
+    assert load(reference).SKILL["name"] == "find_particles_reference"
+    assert "def size_survey_particles(" in source
+
+
+def test_a_skill_file_runs_the_nodes_in_the_listed_order(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The listed order fills in the edges an author leaves out, so the export must keep it. Sorted node names put
+    'answer' first here, before the read it needs."""
+    install(monkeypatch)
+    library = workbench()
+    library.create(
+        {
+            "name": "agent_tem_autofocus",
+            "description": "Read the focus, then report it.",
+            "nodes": {
+                "zoom": {"act": "optics.magnification", "with": {"magnification": 46000}},
+                "focus": {"read": "optics.focus"},
+                "answer": {"step": "calculate", "with": {"value": "{focus.defocus_m}"}},
+            },
+            "edges": [["zoom", "focus"], ["focus", "answer"]],
+            "outputs": {"defocus_m": "{answer.value}"},
+        }
+    )
+    text, _ = assemble(Task.TEM_AUTOFOCUS, library, "agent_tem_autofocus")
+    library.close()
+    path = tmp_path / "tem_autofocus.py"
+    path.write_text(text, encoding="utf-8")
+    skill = load(path)
+    got = skill.run(FakeMicroscope(3))
+    assert "defocus_m" in got["outputs"], got
+    assert text.index("Node('zoom'") < text.index("Node('focus'") < text.index("Node('answer'")

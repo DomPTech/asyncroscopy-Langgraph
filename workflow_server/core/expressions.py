@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator
 
 Names = dict[str, Any]
 
-functions = ("abs", "min", "max", "len", "round", "sum", "int", "float")
+functions = ("abs", "min", "max", "len", "round", "sum", "int", "float", "str")
 math_functions = ("sqrt", "sin", "cos", "log", "hypot", "radians", "degrees", "isfinite")
 constants = {"pi": math.pi, "true": True, "false": False, "none": None}
 plain_operators = (ast.Add, ast.Sub, ast.Div, ast.FloorDiv)

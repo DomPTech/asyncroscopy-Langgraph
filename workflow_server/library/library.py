@@ -16,7 +16,7 @@ from ..core.roles import NodeKind, TextEnum
 from ..core.runtime import RunRecord, RunStatus
 from ..core.scope import plain
 from ..graph.graph import SKILL, Entry, Shelf, entry, name_rule
-from ..graph.ir import Spec
+from ..graph.ir import Spec, same_spec
 from .search import common, words
 
 shipped = Path(__file__).parent / "workflows"
@@ -397,7 +397,7 @@ class Library:
         workflow = entry(self.merged(name, changes), self).check()
         now = self.latest(name)
         text = now["guide"] if guide is None else guide
-        if workflow.spec == now["spec"] and text == now["guide"] and not changes:
+        if same_spec(workflow.spec, now["spec"]) and text == now["guide"] and not changes:
             raise ValueError("the patch changes nothing")
         if author != Author.SHIPPED and self.is_shipped(name):
             return self.fork(workflow, text, author, request)
@@ -487,6 +487,28 @@ class Library:
             f"insert or replace into runs({', '.join(row)}) values({','.join('?' * len(row))})",
             list(row.values()),
         )
+
+    def save_progress(self, run_id: str, trace: list, seconds: float) -> None:
+        """Keep the trace of a run that is still going, and the time it was last heard from."""
+        with self.home.lock, self.home.db:
+            self.home.db.execute(
+                "update runs set trace=?, seconds=? where run_id=? and status=?",
+                (json.dumps(plain(trace, None)), round(seconds, 2), run_id, RunStatus.RUNNING),
+            )
+
+    def end_lost_runs(self, quiet_s: float = 600.0) -> None:
+        """Mark as failed the saved runs that are still running but were not heard from for quiet_s seconds:
+        the server that ran them stopped."""
+        with self.home.lock, self.home.db:
+            self.home.db.execute(
+                "update runs set status=?, error=? where status=? and started + coalesce(seconds, 0) < ?",
+                (
+                    RunStatus.FAILED,
+                    "the workflow server stopped during this run, so it has no outputs; the trace shows how far it got",
+                    RunStatus.RUNNING,
+                    time.time() - quiet_s,
+                ),
+            )
 
     def check_run(self, run_id: str, person: str, note: str = "") -> Row:
         """Record that a person checked a finished run and found its result right, where no scorer can, as on a real microscope."""

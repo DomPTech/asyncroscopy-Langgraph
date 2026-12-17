@@ -155,6 +155,7 @@ class McpScope(Scope):
                 self.link.give_turn()
 
     def _do(self, role: str, args: Values) -> Values:
+        """Do one role. It never changes the optical mode: a workflow calls the server's set_optical_mode tool for that."""
         return self.acts[role](**args) or {}
 
     def _get(self, role: str) -> Values:

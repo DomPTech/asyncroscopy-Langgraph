@@ -12,7 +12,7 @@ from ..core.runtime import RunRecord, RunStatus
 from ..core.scope import plain
 from ..graph.checks import close_to
 from ..graph.graph import Agent, Entry, Workflow, entry, is_agent
-from ..graph.ir import Spec
+from ..graph.ir import Spec, same_spec
 from ..library import units
 from ..library.library import Author, Library, Row
 from ..library.node_cards import FoundKind, Here, Reply, entry_card, items, proven, say, show_item, tests
@@ -38,7 +38,7 @@ after_find = (
     f'{{"workflow": name}}. The manual is view_workflow with name {manual_name}'
 )
 after_save = (
-    "saved as a draft. Test it with run_workflow. "
+    "saved as a draft. Test it with test_workflow and an expect that states the goal. "
     "If the run fails, patch the workflow and say in reason what was wrong. "
     "It joins the library only when it passes a task's judge without an error on every seed"
 )
@@ -339,7 +339,7 @@ def manage(
             **notes,
             "next": f"it is valid but not saved. Call draft_workflow with action {save} to save it",
         }
-    if exists and workflow.spec == exists["spec"] and guide in (None, exists["guide"]):
+    if exists and same_spec(workflow.spec, exists["spec"]) and guide in (None, exists["guide"]):
         return fail(
             "the patch changes nothing",
             "send the nodes, edges, inputs, outputs or guide that must be different",
@@ -408,7 +408,7 @@ def save_draft(
     if made.get("kept"):
         more = (
             f"saved as {made['name']}; the shipped {made['kept']} is unchanged. "
-            f"Test it with run_workflow and name {made['name']}, and patch {made['name']} from now on"
+            f"Test it with test_workflow and name {made['name']}, and patch {made['name']} from now on"
         )
         return {"ok": True, **made, **notes, "next": more}
     more = (or_use_similar if notes.get("similar") else "") + (f". {after_skill}" if as_skill else "")
@@ -605,6 +605,8 @@ def changes_between(old: Spec, new: Spec) -> list[str]:
     changed = []
     for key in sorted(set(old) | set(new)):
         before, after = old.get(key), new.get(key)
+        if key == "nodes" and before == after and list(before or {}) != list(after or {}):
+            changed.append("nodes order")
         if isinstance(before, dict) and isinstance(after, dict):
             changed += [
                 f"{key}.{part}"

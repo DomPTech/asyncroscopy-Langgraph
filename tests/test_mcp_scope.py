@@ -12,6 +12,7 @@ from fastmcp.tools import Tool, ToolResult
 from workflow_server.core.roles import MissingRole, ScopeError
 from workflow_server.core.scope import connect
 from workflow_server.graph.graph import Workflow
+from workflow_server.graph.tools import cards
 from workflow_server.microscopes.call_mcp_server import Link
 from workflow_server.microscopes.edmore_scope import EdmoreScope, open_scope
 from workflow_server.microscopes.mcp_scope import McpScope
@@ -567,3 +568,27 @@ def test_edmore_live_roles_match_the_direct_readings():
     finally:
         through.close()
         direct.close()
+
+
+
+def test_no_role_changes_the_optical_mode_and_workflows_get_the_mode_tool(reach):
+    server = asyncroscopy(space=False)
+    optics = {"optical_mode": "Stem"}
+    switches = []
+
+    @server.tool(name="Twin_set_optical_mode")
+    def set_optical_mode(mode: str) -> None:
+        switches.append(mode)
+        optics["optical_mode"] = mode.capitalize()
+
+    @server.tool(name="Twin_get_parameters")
+    def get_parameters() -> dict:
+        return dict(optics)
+
+    scope = reach(server)
+    scope.act("optics.focus", defocus_m=1e-7)
+    scope.act("optics.fov", fov_m=2e-7)
+    scope.read("optics.focus")
+    scope.finish()
+    assert (switches, optics["optical_mode"]) == ([], "Stem")
+    assert "twin.Twin_set_optical_mode" in cards("twin", scope.offered)
