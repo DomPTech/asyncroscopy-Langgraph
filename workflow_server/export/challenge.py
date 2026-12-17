@@ -119,7 +119,7 @@ TASKS: dict[Task, TaskBoundary] = {
     ),
     Task.RASTER_COUNT: TaskBoundary(
         "raster_count",
-        "Tile a region with STEM scans, place the tiles by matching, and count each particle once.",
+        "Count the particles in a region, each once, in one STEM scan that covers it.",
         raster_count_inputs,
         raster_count_result,
         {"region_nm": "[x0, y0, x1, y1] in stage coordinates, nm"},

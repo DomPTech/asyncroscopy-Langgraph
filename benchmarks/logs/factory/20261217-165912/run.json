@@ -1,0 +1,16 @@
+{
+ "run_id": "20261217-165912",
+ "started": "2026-12-17T16:59:12-0500",
+ "model": "gemma4:31b",
+ "url": "http://127.0.0.1:11434",
+ "api": "Ollama, local",
+ "context_tokens": 32768,
+ "turns_per_candidate": 30,
+ "scorer": "python -m mlm3.skills (MLM3_Challenges)",
+ "challenges": "outputs/mlm3-e87da64",
+ "fresh_twin_per_evaluation": false,
+ "attempts": 8,
+ "development_seeds": "1-5",
+ "holdout_seeds": "101-105",
+ "command": "benchmarks/factory.py outputs/mlm3-e87da64 --tasks find_particles --db outputs/factory_find_particles.db --port 7591 --from-scratch --only-roles-and-steps --out outputs/factory"
+}

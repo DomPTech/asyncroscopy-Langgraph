@@ -11,6 +11,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 
+from ..core import image_nodes  # noqa: F401 - importing it registers the image steps
 from ..core import steps as step_module
 from ..core.expressions import (
     compiled,
@@ -21,11 +22,9 @@ from ..core.expressions import (
     source_of,
     to_python,
 )
-from ..core.image_nodes import ImagingScope
 from ..core.particle_scope import Survey, scope_for_workflow, survey_ports
 from ..core.roles import NodeKind, Rule, Rules, ScopeError, ValueType, check_args, check_value, roles, types
 from ..core.runtime import END, START, Flow, Names, Node, Run, RunRecord, TraceEntry, run_record
-from ..core.scope import DirectScope
 from ..utils import event_log
 from ..utils.event_log import Event
 from .agents import converse
@@ -952,11 +951,6 @@ def run(
         raise ScopeError(problem)
     run_id = run_id or uuid.uuid4().hex[:12]
     scope = scope_for_workflow(scope, workflow)
-    if type(scope) is DirectScope and any(one.name == "find_particles" for one in workflow.tree()):
-        imaging = ImagingScope(scope.m)
-        imaging.stop_flag, imaging.lock, imaging.calls = scope.stop_flag, scope.lock, scope.calls
-        imaging.address = scope.address
-        scope = imaging
     job = Job(scope, float(max_seconds or workflow.max_seconds or 600), on_event, model, remember, run_id)
     with event_log.during(run_id=run_id) as used:
         record = run_record(job, workflow, inputs, workflow.outside(), run_id, hash=workflow.hash())

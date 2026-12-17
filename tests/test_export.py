@@ -79,14 +79,15 @@ def test_particle_support_is_isolated(skills):
         particle = task == Task.FIND_PARTICLES
         for module in ("image_nodes", "particle_survey"):
             assert (f"workflow_server/{module}.py" in manifest[task]["sources"]) == particle
-        for helper in ("region_properties", "movement_factor", "register_views"):
+        for helper in ("register_images", "register_views"):
             assert (f"def {helper}(" in source) == particle
-        for helper in ("size_survey_particles", "size_particles", "camera_particles"):
-            assert task == Task.RASTER_COUNT or f"def {helper}(" not in source
+        assert ("def size_particles(" in source) == (task in (Task.FIND_PARTICLES, Task.RASTER_COUNT))
+        for helper in ("size_survey_particles", "camera_particles", "movement_factor"):
+            assert f"def {helper}(" not in source
     assert manifest[Task.FIND_PARTICLES]["workflow"] == "find_particles"
     source = (skills / "find_particles.py").read_text(encoding="utf-8")
     assert "NodeKind.ACT, 'stage.move'" not in source and "NodeKind.ACT, 'acquire.tem_particles'" not in source
-    assert "SurveyScope(microscope), inputs, (Survey(),)" in source
+    assert "run_flow(FLOW, DirectScope(microscope), inputs)" in source
 
 
 def test_workflows_with_agents_are_not_exported() -> None:
