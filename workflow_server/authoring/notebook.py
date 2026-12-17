@@ -62,9 +62,9 @@ def explain(task: str, initial: dict[str, Any], details: dict[str, Any]) -> tupl
         return explain_alignment(task, initial, details)
     if task == "find_particles":
         return explain_particles(details)
-    if task != "raster_count":
-        raise ValueError(task)
-    return explain_count(details)
+    if task == "raster_count":
+        return explain_count(details)
+    raise ValueError(task)
 
 
 def explain_alignment(task: str, initial: dict[str, Any], details: dict[str, Any]) -> tuple[str, bool, bool]:
@@ -142,23 +142,23 @@ class Trial:
         return self.complete and all(not r["error"] for r in self.runs)
 
     @property
+    def untested(self) -> bool:
+        """Complete, but every seed started within tolerance, so no correction was shown."""
+        return self.complete and not any(r["challenging"] for r in self.runs)
+
+    @property
     def passed(self) -> bool:
         """Executed, every seed passed and is within the limit, and at least one seed started outside it."""
-        return (
-            self.executed
-            and all(r["official"] and r["within"] for r in self.runs)
-            and any(r["challenging"] for r in self.runs)
-        )
+        return self.executed and all(r["official"] and r["within"] for r in self.runs) and not self.untested
 
     def reasons(self) -> list[str]:
         """One line per seed, then the problems and the outcome."""
         lines = [f"Seed {r['seed']} | {r['reason']}" for r in self.runs]
         if self.problem:
             lines.append(self.problem)
-        if self.complete and not any(r["challenging"] for r in self.runs):
+        if self.untested:
             lines.append("All starts were within tolerance. Correction remains unverified.")
-        lines.append("All development seeds passed." if self.passed else "Development pass not verified.")
-        return lines
+        return lines + ["All development seeds passed." if self.passed else "Development pass not verified."]
 
     @property
     def proven(self) -> bool:
@@ -168,26 +168,23 @@ class Trial:
     def report(self, folder: Path) -> None:
         """Print the reasons and the score. A proven candidate is frozen in folder/frozen."""
         print(*self.reasons(), sep="\n")
-        if self.proven:
-            frozen = folder / "frozen"
-            frozen.mkdir(exist_ok=True)
-            target = frozen / f"{self.task}.py"
-            if target.exists():
-                if target.read_bytes() != self.code:
-                    raise FileExistsError("A different candidate is already frozen here.")
-            else:
+        judged = verdict(self)
+        if judged.proven:
+            target = folder / "frozen" / f"{self.task}.py"
+            target.parent.mkdir(exist_ok=True)
+            if not target.exists():
                 with target.open("xb") as stream:
                     stream.write(self.code)
+            elif target.read_bytes() != self.code:
+                raise FileExistsError("A different candidate is already frozen here.")
             print("Frozen SHA-256", hashlib.sha256(self.code).hexdigest())
-        if self.complete:
-            rate = sum(r["official"] for r in self.runs) / len(self.runs)
-            mean = sum(r["seconds"] for r in self.runs) / len(self.runs)
-            print(
-                f"Scorer flags {rate:.0%}. Time-adjusted score {rate / (1 + mean / 300):.4f}. "
-                f"Verified pass: {self.proven}"
-            )
-        else:
+        if not self.complete:
             print("No complete score.")
+            return
+        rate = sum(r["official"] for r in self.runs) / len(self.runs)
+        print(
+            f"Scorer flags {rate:.0%}. Time-adjusted score {judged.score:.4f}. Verified pass: {judged.proven}"
+        )
 
 
 def select_particle_mode(library: Library, mode: str) -> str:
@@ -244,8 +241,7 @@ def evaluate(
         trial.problem = "Repair did not change the exported candidate. No new score."
         return trial
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / f"{task}.py"
-        path.write_bytes(trial.code)
+        (Path(tmp) / f"{task}.py").write_bytes(trial.code)
         skill = bench.load_skills(tmp)[task]
         for seed in seeds:
             run = score_seed(bench, twin, skill, task, seed)
@@ -300,13 +296,10 @@ def score_seed(bench: Any, twin: Any, skill: Any, task: str, seed: int) -> dict[
 
 def save(folder: Path, first: Trial, repair: Trial | None = None, **more: Any) -> Path:
     """Write record.json: the verdicts and reasons of the first trial and the repair, and anything in more."""
-    final = repair or first
-    attempts = {"initial": first}
-    if repair:
-        attempts["repair"] = repair
+    attempts = {"initial": first, **({"repair": repair} if repair else {})}
     record = {
         "task": first.task,
-        "execution_success": final.executed,
+        "execution_success": (repair or first).executed,
         "initial_values": {k: {str(r["seed"]): r["initial"] for r in t.runs} for k, t in attempts.items()},
         "repair_used": repair is not None,
         "scientific_reasoning": {k: t.reasons() for k, t in attempts.items()},
@@ -325,11 +318,8 @@ def changes(before: dict[str, Any] | None, after: dict[str, Any] | None) -> str:
         return "Draft saved. Scientific outcome pending."
     if before == after:
         return "No changes to the saved graph."
-
-    def lines(spec: dict[str, Any]) -> list[str]:
-        return json.dumps(spec, sort_keys=True, indent=2).splitlines()
-
-    return "\n".join(difflib.unified_diff(lines(before), lines(after), "initial", "repair", lineterm=""))
+    old, new = (json.dumps(spec, sort_keys=True, indent=2).splitlines() for spec in (before, after))
+    return "\n".join(difflib.unified_diff(old, new, "initial", "repair", lineterm=""))
 
 
 def run_candidate(
@@ -367,7 +357,7 @@ def verdict(trial: Trial, bench: str = "edmore-twin") -> Verdict:
         for r in trial.runs
     ]
     problems = [trial.problem] if trial.problem else []
-    if trial.complete and not any(r["challenging"] for r in trial.runs):
+    if trial.untested:
         problems.append("every seed started within tolerance, so no correction was shown")
     mean = sum(r["seconds"] for r in runs) / len(runs) if runs else 0.0
     score = sum(r["passed"] for r in runs) / len(runs) / (1 + mean / 300) if runs else 0.0

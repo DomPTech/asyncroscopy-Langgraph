@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
@@ -89,13 +90,10 @@ def saved_in_angstrom(app: str) -> list[dict[str, str]]:
     path = angstrom_database(app)
     if not path.exists():
         raise ValueError(f"Angstrom's database is not at {path}")
-    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
-    try:
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
         rows = db.execute(
             "select name, host, port, transport from mcp_server_configs order by name"
         ).fetchall()
-    finally:
-        db.close()
     return [
         {"name": name, "url": f"http://{host}:{port}/{'sse' if transport == 'sse' else 'mcp'}"}
         for name, host, port, transport in rows
@@ -202,9 +200,8 @@ class Connected(Scope):
             problem, usable = check_listed(one)
             if problem:
                 self.skipped.append(problem)
-            if not usable or place(one["url"]) in taken:
+            if not usable or (spot := place(one["url"])) in taken:
                 continue
-            spot = place(one["url"])
             taken.add(spot)
             server = old.pop(spot, None)
             if not server:
@@ -288,8 +285,7 @@ class Connected(Scope):
                 server.scope = connect(server.settings.autoscript)
             else:
                 server.link = Link(server.settings.url, server.settings.token())
-                refusal = self._refusal(server.link)
-                if refusal:
+                if refusal := self._refusal(server.link):
                     self._drop(server)
                     server.state, server.problem = ServerState.REFUSED, refusal
                     return
@@ -321,17 +317,13 @@ class Connected(Scope):
 
     def _drop(self, server: Server) -> None:
         """Close one server's connection and forget its tools."""
-        for part in (server.scope, server.link):
-            try:
-                if part:
-                    part.close()
-            except Exception:
-                continue
+        for part in filter(None, (server.scope, server.link)):
+            with suppress(Exception):
+                part.close()
         server.link, server.scope, server.tools = None, None, {}
         server.state, server.instrument = ServerState.WAITING, False
 
     def close(self) -> None:
-        """Close every server's connection."""
         for server in self.servers.values():
             self._drop(server)
 
@@ -355,26 +347,18 @@ class Connected(Scope):
             raise ScopeError("; ".join(problems))
 
     def _do(self, role: str, args: Values) -> Values:
-        """Do one role on the microscope."""
         return self.microscope.scope._do(role, args)
 
     def _get(self, role: str) -> Values:
-        """Read one role from the microscope."""
         return self.microscope.scope._get(role)
 
     def _use(self, name: str, args: Values, limit: float) -> Values:
         """Call the tool named server.tool, and return its value and images."""
         card = self.tools()[name]
         server = self.servers[card["server"]]
-        got = server.link.ask(
-            card["tool"],
-            {key: value for key, value in args.items() if value is not None},
-            acts=True,
-            limit=limit,
-            stop=self.stop_flag,
-        )
-        value = refused(name, content(got))
-        return {"value": value, "images": pictures(got)}
+        given = {key: value for key, value in args.items() if value is not None}
+        got = server.link.ask(card["tool"], given, acts=True, limit=limit, stop=self.stop_flag)
+        return {"value": refused(name, content(got)), "images": pictures(got)}
 
     def status(self) -> list[dict[str, Any]]:
         """The state of each server, for connected_servers."""

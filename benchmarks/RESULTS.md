@@ -73,7 +73,7 @@ Library fixes found this way, each general and tested:
 
 ## The factory: Gemma writes tem_autofocus with development feedback
 
-`benchmarks/factory.py` is the seven-stage factory of OUTLINE.md section 10, as one LangGraph:
+`benchmarks/factory.py` is the seven-stage factory, as one LangGraph:
 gather → author → validate → export and evaluate → repair or freeze → holdout → record.
 
 - A candidate is a library workflow the model wires from roles, steps and saved workflows; no generated Python runs.
@@ -92,7 +92,7 @@ The frozen file's hash is 059b75f0653ca1740003db6ed817d58cad1808ea045bc98cfe25e7
 
 ### The other four tasks: all exhausted
 
-Each of the other four tasks then had a full campaign of 8 candidates. Every development evaluation ran on a twin the factory started fresh, as OUTLINE section 10.2 requires. No candidate passed a development seed, so none was frozen, and the holdout seeds 101–105 are untouched for these four tasks.
+Each of the other four tasks then had a full campaign of 8 candidates. Every development evaluation ran on a twin the factory started fresh, as the factory requires. No candidate passed a development seed, so none was frozen, and the holdout seeds 101–105 are untouched for these four tasks.
 
 | Task | Status | Closest it came |
 |---|---|---|

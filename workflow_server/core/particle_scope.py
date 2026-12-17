@@ -3,10 +3,10 @@
 import math
 from typing import Any
 
-from .roles import Role, Rules, ScopeError, check_args, number, roles, text, whole
+from .roles import Role, ScopeError, number, roles, text, whole
+from .runtime import Extension, Node, Ports, Run
 from .scope import DirectScope, Scope, Values
 from .tem_camera import camera_particles
-from .walk_workflow import Runner, RunRecord, Spec, run_record
 
 camera_role = Role(
     "acquire.tem_particles",
@@ -55,7 +55,11 @@ def scope_for_workflow(scope: Scope, workflow: Any) -> Scope:
     if type(scope) is not DirectScope:
         return scope
     nodes = (node for entry in workflow.tree() for node in entry.spec.get("nodes", {}).values())
-    if not any(node.get("act") == "acquire.tem_particles" or survey_ports(node) for node in nodes):
+    if not any(
+        node.get("act") == "acquire.tem_particles"
+        or survey_ports("act", node.get("act"), node.get("with") or {})
+        for node in nodes
+    ):
         return scope
     view = ParticleScope(scope.m)
     view.stop_flag, view.lock, view.calls = scope.stop_flag, scope.lock, scope.calls
@@ -97,9 +101,9 @@ class ParticleScope(DirectScope):
         return picture
 
 
-def survey_ports(node: Spec) -> tuple[Rules, Rules] | None:
-    """Only explicit survey nodes extend the standard scan inputs and outputs."""
-    if node.get("act") != "acquire.scan" or "survey_mode" not in (node.get("with") or {}):
+def survey_ports(kind: str, target: str, keys: Any) -> Ports | None:
+    """Only explicit survey nodes, scans given a survey_mode, extend the standard scan inputs and outputs."""
+    if kind != "act" or target != "acquire.scan" or "survey_mode" not in keys:
         return None
     scan = roles["acquire.scan"]
     mode = text("TEM_STEM for a camera reference on EDMORE, STEM for scan only", choices=["TEM_STEM", "STEM"])
@@ -109,29 +113,19 @@ def survey_ports(node: Spec) -> tuple[Rules, Rules] | None:
     )
 
 
-class SurveyRunner(Runner):
-    """A Runner that also runs scan nodes with a survey_mode."""
+class Survey(Extension):
+    """Scan nodes with a survey_mode: in TEM_STEM mode a TEM camera image comes first."""
 
-    def ports(self, owner: Any, node: Spec) -> tuple[Rules, Rules]:
-        """The survey ports of a survey scan node, else the usual ports."""
-        return survey_ports(node) or super().ports(owner, node)
+    def ports(self, node: Node, given: Values) -> Ports | None:
+        return survey_ports(node.kind, node.target, given)
 
-    def call(self, owner: Any, name: str, node: Spec, args: Values) -> Values:
-        """Run a survey scan, with a TEM camera image first in TEM_STEM mode, or any other node as usual."""
-        if node.get("act") == "acquire.scan" and "survey_mode" in args:
-            settings = dict(args)
-            mode = settings.pop("survey_mode")
-            if mode == "TEM_STEM" and not isinstance(self.scope, ParticleScope):
-                raise ScopeError("The paired TEM survey requires the EDMORE TEM adapter")
-            survey = self.scope.tem_survey() if mode == "TEM_STEM" else {}
-            scan = self.scope.act("acquire.scan", **settings)
-            return {"metadata": {}, **scan, "survey": survey}
-        return super().call(owner, name, node, args)
-
-
-def run_particle_spec(specs: dict[str, Spec], name: str, scope: Scope, inputs: Values | None) -> RunRecord:
-    """Run the particle workflow name from specs with survey scans, and return the run record."""
-    spec = specs[name]
-    inputs = check_args(f"workflow {name}", inputs or {}, spec.get("inputs") or {})
-    runner = SurveyRunner(scope, float(spec.get("max_seconds") or 600), specs)
-    return run_record(runner, spec, inputs)
+    def call(self, run: Run, node: Node, args: Values) -> Values | None:
+        if node.kind != "act" or node.target != "acquire.scan" or "survey_mode" not in args:
+            return None
+        settings = dict(args)
+        mode = settings.pop("survey_mode")
+        if mode == "TEM_STEM" and not isinstance(run.scope, ParticleScope):
+            raise ScopeError("The paired TEM survey requires the EDMORE TEM adapter")
+        survey = run.scope.tem_survey() if mode == "TEM_STEM" else {}
+        scan = run.scope.act("acquire.scan", **settings)
+        return {"metadata": {}, **scan, "survey": survey}

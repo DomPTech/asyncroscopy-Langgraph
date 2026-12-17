@@ -71,12 +71,9 @@ def shown(url: str) -> str:
 
 def pictures(got: CallToolResult) -> list[np.ndarray]:
     """The images in a tool's reply. An 8-bit image becomes a Picture."""
-    found = []
-    for block in got.content:
-        if getattr(block, "type", "") == "image":
-            shown = imread(io.BytesIO(base64.b64decode(block.data)))
-            found.append(shown.view(Picture) if shown.dtype == np.uint8 else shown)
-    return found
+    blocks = [block for block in got.content if getattr(block, "type", "") == "image"]
+    images = [imread(io.BytesIO(base64.b64decode(block.data))) for block in blocks]
+    return [image.view(Picture) if image.dtype == np.uint8 else image for image in images]
 
 
 def refusal(name: str, got: CallToolResult) -> str:
@@ -105,7 +102,6 @@ class Headers(httpx2.Auth):
     """The headers of every request: the token, and the run that holds the microscope's turn."""
 
     def __init__(self, token: str | None = None) -> None:
-        """Send token, when there is one, with every request."""
         self.token = token
         self.run: str | None = None
 
@@ -145,9 +141,8 @@ class Link:
         try:
             self._wait(ready, f"connecting to {url}", timeout)
             self.refresh()
-            self.about = self.call("endpoint_info") if "endpoint_info" in self.offered else {}
-            if not isinstance(self.about, dict):
-                self.about = {}
+            about = self.call("endpoint_info") if "endpoint_info" in self.offered else {}
+            self.about = about if isinstance(about, dict) else {}
         except BaseException:
             self.close()
             raise

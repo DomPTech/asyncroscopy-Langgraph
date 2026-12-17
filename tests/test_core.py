@@ -244,7 +244,7 @@ def test_the_stage_matrix_undoes_a_rotation():
 
 
 def test_a_branch_that_the_inputs_rule_out_needs_none_of_its_roles():
-    from workflow_server.core.walk_workflow import reachable, restored
+    from workflow_server.graph.ir import reachable, restored
 
     spec = {
         "nodes": {"a": {"read": "beam.blank"}, "b": {"act": "optics.focus"}, "c": {"step": "calculate"}},
@@ -359,7 +359,7 @@ def test_a_list_too_short_for_its_step_is_refused_when_drafted():
 
 
 def test_a_missing_key_in_a_step_says_what_is_missing():
-    from workflow_server.core.walk_workflow import said_plainly
+    from workflow_server.core.runtime import said_plainly
 
     assert said_plainly(KeyError("stage_m")).startswith("an object it was given has no key 'stage_m'")
 
@@ -395,6 +395,6 @@ def test_text_inside_a_list_is_refused_when_drafted():
 
 def test_an_output_not_made_yet_keeps_its_own_words():
     from workflow_server.core.expressions import NotReady
-    from workflow_server.core.walk_workflow import said_plainly
+    from workflow_server.core.runtime import said_plainly
 
     assert said_plainly(NotReady("save_stage has no output yet")) == "save_stage has no output yet"

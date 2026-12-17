@@ -139,6 +139,6 @@ def test_four_input_wrapper_preserves_choice():
         )
         source, _ = assemble("find_particles", lib, "agent_find_particles")
         assert 'inputs["mode"] = "TEM_STEM"' not in source
-        assert '"act": "acquire.tem_particles"' in source
+        assert "NodeKind.ACT, 'acquire.tem_particles'" in source
     finally:
         lib.close()

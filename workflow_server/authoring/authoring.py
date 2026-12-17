@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
 from ..core.roles import TextEnum
+from ..core.runtime import RunRecord, RunStatus
 from ..core.scope import plain
-from ..core.walk_workflow import RunRecord, RunStatus, Spec
+from ..graph.checks import close_to
 from ..graph.graph import Agent, Entry, Workflow, entry, is_agent
-from ..graph.graph_checks import close_to
+from ..graph.ir import Spec
 from ..library import units
 from ..library.library import Author, Library, Row
 from ..library.node_cards import FoundKind, Here, Reply, entry_card, items, proven, say, show_item, tests
@@ -27,6 +28,7 @@ manual_marker = "<!-- The parts below are read one at a time. -->"
 shares = (((FoundKind.WORKFLOW, FoundKind.AGENT), 3), ((FoundKind.ROLE,), 2), ((FoundKind.STEP,), 2))
 parts = ("guide", "spec", "mermaid", "lessons", "runs", "versions", "timeline")
 longest_guide = 6000
+runnable = (FoundKind.WORKFLOW, FoundKind.AGENT)
 
 after_find = (
     "closest first, not always a fit. Run a fitting workflow with run_workflow; check inputs_from_request, "
@@ -45,11 +47,13 @@ after_skill = (
     "It is also saved as a .md skill. Each run of it adds a line to its timeline: read them with view_workflow part timeline, "
     "and patch its skill with a ## Lessons section that says what the failures and successes teach. A changed skill must be proven again"
 )
+empty_library = (
+    "the library has no workflows yet. Write one from roles and steps: call find_nodes with the task in plain words "
+    "and leave kind empty"
+)
 
 
 class Action(TextEnum):
-    """What draft_workflow can do."""
-
     CREATE = "create"
     PATCH = "patch"
     DELETE = "delete"
@@ -58,26 +62,17 @@ class Action(TextEnum):
 
 def fail(problems: str | Iterable[str], next: str) -> Reply:
     """A refusal: the problems, and what to do next."""
-    return {
-        "ok": False,
-        "problems": [problems] if isinstance(problems, str) else list(problems),
-        "next": next,
-    }
+    listed = [problems] if isinstance(problems, str) else list(problems)
+    return {"ok": False, "problems": listed, "next": next}
 
 
-empty_library = (
-    "the library has no workflows yet. Write one from roles and steps: call find_nodes with the task in plain words "
-    "and leave kind empty"
-)
+def some(**found: Any) -> Reply:
+    """Only the parts that are not empty."""
+    return {key: value for key, value in found.items() if value}
 
 
 def find(
-    library: Library,
-    finder: Finder,
-    query: str = "",
-    kind: str = "",
-    limit: int = 10,
-    here: Here = None,
+    library: Library, finder: Finder, query: str = "", kind: str = "", limit: int = 10, here: Here = None
 ) -> Reply:
     """Answer find_nodes: everything when query is empty, else the cards that fit it best."""
     kind = str(kind or "").strip().lower().rstrip("s")
@@ -105,13 +100,8 @@ def find(
         ]
         if shown or word is FoundKind.WORKFLOW:
             reply[f"{word}s"] = shown
-    lessons, tries = library.lessons(text=query)[:3], library.trials(text=query)
-    reply.update(about_here(here))
-    if lessons:
-        reply["lessons"] = lessons
-    if tries:
-        reply["failed_tries"] = tries
-    return {**reply, "next": after_find}
+    lessons = some(lessons=library.lessons(text=query)[:3], failed_tries=library.trials(text=query))
+    return {**reply, **about_here(here), **lessons, "next": after_find}
 
 
 def list_all(library: Library, everything: list[Item], here: Here) -> Reply:
@@ -119,17 +109,19 @@ def list_all(library: Library, everything: list[Item], here: Here) -> Reply:
     cards = [
         entry_card(library, item["row"], here) for item in everything if item["kind"] == FoundKind.WORKFLOW
     ]
-    reply = {"ok": True, **about_here(here), "workflows": sorted(cards, key=ready_first)}
-    for word in (FoundKind.AGENT, FoundKind.ROLE, FoundKind.STEP):
-        reply[f"{word}s"] = {item["name"]: item["about"] for item in everything if item["kind"] == word}
+    named = {
+        f"{word}s": {item["name"]: item["about"] for item in everything if item["kind"] == word}
+        for word in (FoundKind.AGENT, FoundKind.ROLE, FoundKind.STEP)
+    }
     tools: dict[str, list[str]] = {}
     for item in everything:
         if item["kind"] == FoundKind.TOOL:
             tools.setdefault(item["card"]["server"], []).append(item["card"]["tool"])
     reply = {
-        key: value
-        for key, value in {**reply, "tools": tools}.items()
-        if value not in ({}, []) or key == "workflows"
+        "ok": True,
+        **about_here(here),
+        "workflows": sorted(cards, key=ready_first),
+        **some(**named, tools=tools),
     }
     if not cards and not library.all():
         return {**reply, "next": empty_library}
@@ -174,7 +166,7 @@ def ready_first(card: Reply) -> tuple[int, int, str]:
 
 def fitted_first(query: str, ranked: list[Item]) -> list[Item]:
     """Of the top three workflows and agents, the first whose length inputs take exactly the lengths in the request goes first."""
-    runs = [item for item in ranked if item["kind"] in (FoundKind.WORKFLOW, FoundKind.AGENT)][:3]
+    runs = [item for item in ranked if item["kind"] in runnable][:3]
     best = next(
         (item for item in runs if units.fit(query, item["row"]["spec"].get("inputs") or {}) is not None), None
     )
@@ -185,7 +177,7 @@ def fitted_first(query: str, ranked: list[Item]) -> list[Item]:
 
 def with_request(card: Reply, item: Item, query: str) -> Reply:
     """A workflow card gets the inputs read from the request, in metres, when they fit it."""
-    if item["kind"] not in (FoundKind.WORKFLOW, FoundKind.AGENT) or not query:
+    if item["kind"] not in runnable or not query:
         return card
     found = units.fit(query, item["row"]["spec"].get("inputs") or {})
     return {**card, "inputs_from_request": found} if found else card
@@ -217,6 +209,10 @@ def view_part(library: Library, row: Row, part: str, skills: "Skills | None" = N
     name, spec = row["name"], row["spec"]
     if part in (spec.get("nodes") or {}):
         return {"part": part, "node": spec["nodes"][part]}
+    if part in ("guide", "spec"):
+        return {part: row[part]}
+    if part in ("lessons", "versions"):
+        return {part: getattr(library, part)(name)}
     if part == "timeline":
         if not skills or row["author"] != Author.SKILL:
             return {
@@ -227,14 +223,6 @@ def view_part(library: Library, row: Row, part: str, skills: "Skills | None" = N
             return {"timeline": skills.timeline(name)}
         except Exception as problem:
             return {"timeline": [], "note": f"the skills server did not answer: {problem}"}
-    if part == "guide":
-        return {"guide": row["guide"]}
-    if part == "spec":
-        return {"spec": spec}
-    if part == "lessons":
-        return {"lessons": library.lessons(name)}
-    if part == "versions":
-        return {"versions": library.versions(name)}
     if part == "runs":
         shown = ("run_id", "status", "inputs", "outputs", "error", "seconds", "backend", "bench", "checked")
         runs = [{**run, "outputs": plain(run["outputs"], 6)} for run in library.runs(name, 5)]
@@ -256,7 +244,13 @@ def summary(library: Library, row: Row) -> Reply:
         record, workflow_hash = say(problem), row["hash"]
     if len(guide) > longest_guide:
         guide = guide[:longest_guide] + "\n[cut; view part guide for all of it]"
-    reply = {
+    agent = is_agent(spec)
+    shown = (
+        ("skill", "tools", "answer", "model", "max_turns")
+        if agent
+        else ("nodes", "edges", "outputs", "restore")
+    )
+    return {
         "ok": True,
         "name": name,
         "version": row["version"],
@@ -266,18 +260,11 @@ def summary(library: Library, row: Row) -> Reply:
         "inputs": spec.get("inputs") or {},
         "guide": guide,
         "tests": record,
+        **{key: spec[key] for key in shown if spec.get(key)},
+        **({"kind": FoundKind.AGENT} if agent else {}),
+        **some(lessons=library.lessons(name)[:3]),
+        "next": f"start it with run_workflow. For more, give part: {', '.join(parts)} or a node name",
     }
-    if is_agent(spec):
-        shown = ("skill", "tools", "answer", "model", "max_turns")
-        reply.update({key: spec[key] for key in shown if spec.get(key)}, kind=FoundKind.AGENT)
-    else:
-        shown = {key: spec[key] for key in ("nodes", "edges", "outputs", "restore") if spec.get(key)}
-        reply.update(shown)
-    lessons = library.lessons(name)[:3]
-    if lessons:
-        reply["lessons"] = lessons
-    more = f"start it with run_workflow. For more, give part: {', '.join(parts)} or a node name"
-    return {**reply, "next": more}
 
 
 def sections(text: str) -> dict[str, str]:
@@ -343,7 +330,15 @@ def manage(
         return fail(bad, how_to_fix(action, bool(exists)))
     notes = draft_notes(library, workflow, None if exists else finder)
     if action == Action.CHECK:
-        return checked(workflow, notes, bool(exists))
+        save = Action.PATCH if exists else Action.CREATE
+        return {
+            "ok": True,
+            "name": workflow.name,
+            "hash": workflow.hash(),
+            "saved": False,
+            **notes,
+            "next": f"it is valid but not saved. Call draft_workflow with action {save} to save it",
+        }
     if exists and workflow.spec == exists["spec"] and guide in (None, exists["guide"]):
         return fail(
             "the patch changes nothing",
@@ -371,20 +366,6 @@ def build_draft(
     except (KeyError, TypeError, ValueError) as problem:
         return None, [say(problem)]
     return workflow, bad
-
-
-def checked(workflow: Entry, notes: Reply, exists: bool) -> Reply:
-    """Answer draft_workflow check for a valid draft, which is not saved."""
-    save = Action.PATCH if exists else Action.CREATE
-    more = f"it is valid but not saved. Call draft_workflow with action {save} to save it"
-    return {
-        "ok": True,
-        "name": workflow.name,
-        "hash": workflow.hash(),
-        "saved": False,
-        **notes,
-        "next": more,
-    }
 
 
 def save_draft(
@@ -425,13 +406,11 @@ def save_draft(
     except (KeyError, ValueError) as problem:
         return fail(say(problem), "nothing was saved")
     if made.get("kept"):
-        return {
-            "ok": True,
-            **made,
-            **notes,
-            "next": f"saved as {made['name']}; the shipped {made['kept']} is unchanged. "
-            f"Test it with run_workflow and name {made['name']}, and patch {made['name']} from now on",
-        }
+        more = (
+            f"saved as {made['name']}; the shipped {made['kept']} is unchanged. "
+            f"Test it with run_workflow and name {made['name']}, and patch {made['name']} from now on"
+        )
+        return {"ok": True, **made, **notes, "next": more}
     more = (or_use_similar if notes.get("similar") else "") + (f". {after_skill}" if as_skill else "")
     return {"ok": True, **made, **notes, "next": after_save + more}
 
@@ -463,10 +442,13 @@ def refuse(library: Library, action: str, name: str, spec: Spec, guide: Any, exi
 
 def replacing(old: Spec, new: Spec) -> Spec:
     """The changes that turn old into new. Library.merged keeps what a patch leaves out, so each removal is a None."""
-    merged_keys = ("nodes", "inputs", "outputs", "answer")
     changes: Spec = {key: None for key in old if key not in new}
     for key, value in new.items():
-        if key in merged_keys and isinstance(value, dict) and isinstance(old.get(key), dict):
+        if (
+            key in ("nodes", "inputs", "outputs", "answer")
+            and isinstance(value, dict)
+            and isinstance(old.get(key), dict)
+        ):
             value = {**{part: None for part in old[key] if part not in value}, **value}
         changes[key] = value
     return changes
@@ -478,37 +460,35 @@ def refuse_skill(
     """The answer when a change would lose a .md skill file or part of it, or None."""
     if action == Action.CHECK:
         return None
-    if exists and exists["author"] == Author.SKILL and not skills:
+    is_skill = bool(exists) and exists["author"] == Author.SKILL
+    if is_skill and not skills:
         return fail(
             f"{name} is a .md skill in agent_skills, and the skills server is not connected",
             "nothing was saved. Start the skills server, or a person edits its file",
         )
     broken = getattr(library, "broken_skills", {}).get(name)
     card = getattr(library, "skill_cards", {}).get(name)
-    if exists and exists["author"] == Author.SKILL and (broken or (card and card["spec"] != exists["spec"])):
-        why = (
+
+    def why(yet: str) -> str:
+        return (
             f"could not be read: {broken}"
             if broken
-            else "is not valid here; find_nodes says why under skills"
+            else f"is not valid here{yet}; find_nodes says why under skills"
         )
+
+    if is_skill and (broken or (card and card["spec"] != exists["spec"])):
         return fail(
-            f"the file of skill {name} was changed by hand and {why}",
+            f"the file of skill {name} was changed by hand and {why('')}",
             "nothing was saved, so that edit stays. A person fixes the file",
         )
-    if exists and exists["author"] == Author.SKILL and skills and skills.synced and not broken and not card:
+    if is_skill and skills.synced and not broken and not card:
         return fail(
             f"the file of skill {name} was deleted, and a workflow still uses it",
             "nothing was saved. A person puts the file back, or changes the workflows that use it",
         )
-    on_disk = broken or card
-    if action == Action.CREATE and on_disk:
-        why = (
-            f"could not be read: {broken}"
-            if broken
-            else "is not valid here yet; find_nodes says why under skills"
-        )
+    if action == Action.CREATE and (broken or card):
         return fail(
-            f"there is already a skill file named {name}, which {why}",
+            f"there is already a skill file named {name}, which {why(' yet')}",
             "nothing was saved. A person fixes that file, or choose another name",
         )
     return None
@@ -530,7 +510,8 @@ def how_to_fix(action: str, exists: bool) -> str:
 
 def draft_notes(library: Library, workflow: Entry, finder: Finder | None) -> Reply:
     """What the author should see of a valid draft: its graph, the settings it leaves changed, and similar entries."""
-    notes = {} if isinstance(workflow, Agent) else {"mermaid": workflow.mermaid()}
+    agent = isinstance(workflow, Agent)
+    notes = {} if agent else {"mermaid": workflow.mermaid()}
     left = sorted(workflow.leaves())
     if left:
         notes["leaves_changed"] = (
@@ -546,7 +527,7 @@ def draft_notes(library: Library, workflow: Entry, finder: Finder | None) -> Rep
             f"{', '.join(needed)}. A run without these is refused. Keep an input only if the request names it; "
             "give anything else a default, or measure it with a node"
         )
-    if not isinstance(workflow, Agent):
+    if not agent:
         changed_by_nodes = {role for child in workflow.children().values() for role in child.leaves()}
         undone = sorted(changed_by_nodes & set(workflow.spec.get("restore") or []))
         if undone:
@@ -555,7 +536,7 @@ def draft_notes(library: Library, workflow: Entry, finder: Finder | None) -> Rep
                 f"If that change is the result the user asked for, take {undone[0]} out of restore, or the run ends where it started"
             )
     if finder:
-        kind = FoundKind.AGENT if isinstance(workflow, Agent) else FoundKind.WORKFLOW
+        kind = FoundKind.AGENT if agent else FoundKind.WORKFLOW
         near = [item for item in items(library) if item["kind"] == kind]
         order, _ = finder.rank(workflow.spec["description"], near)
         notes["similar"] = {near[i]["name"]: near[i]["about"] for i in order[:3]}
@@ -624,14 +605,12 @@ def changes_between(old: Spec, new: Spec) -> list[str]:
     changed = []
     for key in sorted(set(old) | set(new)):
         before, after = old.get(key), new.get(key)
-        if before == after:
-            continue
         if isinstance(before, dict) and isinstance(after, dict):
             changed += [
                 f"{key}.{part}"
                 for part in sorted(set(before) | set(after))
                 if before.get(part) != after.get(part)
             ]
-        else:
+        elif before != after:
             changed.append(key)
     return changed

@@ -29,6 +29,7 @@ class NodeKind(TextEnum):
     TOOL = "tool"
     AGENT = "agent"
     WORKFLOW = "workflow"
+    GROUP = "group"
 
 
 class ValueType(TextEnum):

@@ -1,8 +1,8 @@
 """Export a library workflow as one standalone skill file for challenge 3.13.
 
 A skill file may use only AutoScript, numpy, scipy and scikit-image (MLM3_Challenges/skill_factory/README.md).
-It is put together from the source of MODULES copied unchanged (without relative imports and DROPPED functions),
-the JSON of the workflows, and the task's conversion functions from challenge.py. Only find_particles also copies PARTICLE_MODULES. Nothing is rewritten by a model.
+It holds the workflow written out as Python by codegen.generate, the definitions of the core modules that this code
+needs (codegen.shake), and the task's conversion functions from challenge.py. Nothing is written by a model.
 Do not edit the files in skills/: change the source and export again.
 """
 
@@ -18,77 +18,30 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
 
 from ..core import steps as step_module
 from ..core.particle_scope import survey_ports
-from ..graph.graph import Agent, Entry
+from ..graph.graph import Entry
 from ..library.library import Drafts, Library
 from .challenge import TASKS, Task, TaskBoundary
+from .codegen import flows_in, generate, identifier, named, reads, shake, step_seeds
 
-PACKAGE = Path(__file__).parents[1] / "core"
-MODULES = ("roles", "expressions", "steps", "scope", "walk_workflow")
+MODULES = ("roles", "expressions", "steps", "scope", "runtime")
 PARTICLE_MODULES = ("particle_survey", "tem_camera", "particle_scope")
-DROPPED = {"scope": {"connect"}, "particle_scope": {"scope_for_workflow"}}
 ALLOWED_IMPORTS = {
-    "ast",
-    "dataclasses",
-    "enum",
-    "importlib",
-    "json",
-    "math",
-    "operator",
-    "threading",
-    "time",
-    "typing",
-    "uuid",
-    "numpy",
-    "scipy",
-    "skimage",
-}
+    "abc", "ast", "dataclasses", "enum", "importlib", "json", "math", "operator", "threading", "time", "typing",
+    "uuid", "numpy", "scipy", "skimage",
+}  # fmt: skip
 VENDOR = "autoscript_tem_microscope_client"
 FORBIDDEN_CALLS = {
-    "eval",
-    "exec",
-    "compile",
-    "open",
-    "__import__",
-    "input",
-    "breakpoint",
-    "globals",
-    "locals",
-    "vars",
-    "getattr",
+    "eval", "exec", "compile", "open", "__import__", "input", "breakpoint", "globals", "locals", "vars", "getattr",
     "setattr",
-}
+}  # fmt: skip
 TWIN_CALL = re.compile(r"\btwin\.[a-z_]")
 FORBIDDEN_ATTRIBUTES = {
-    "get_value",
-    "set_value",
-    "system",
-    "popen",
-    "urlopen",
-    "socket",
-    "connect",
-    "__builtins__",
-    "__globals__",
-    "__subclasses__",
-    "__code__",
-    "__dict__",
-    "__import__",
-}
-
-
-@dataclass(frozen=True)
-class ModulePart:
-    """One core module ready to copy into a skill file: its body, imports, the names it needs and the names it defines."""
-
-    name: str
-    hash: str
-    body: str
-    imports: tuple[str, ...]
-    needs: tuple[str, ...]
-    defines: tuple[str, ...]
+    "get_value", "set_value", "system", "popen", "urlopen", "socket", "connect", "__builtins__", "__globals__",
+    "__subclasses__", "__code__", "__dict__", "__import__",
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -108,18 +61,6 @@ def sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def top_names(tree: ast.Module) -> list[str]:
-    """The names that a module defines at its top level."""
-    names = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            names.append(node.name)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                names += [one.id for one in ast.walk(target) if isinstance(one, ast.Name)]
-    return names
-
-
 def import_roots(node: ast.Import | ast.ImportFrom) -> list[str]:
     """The top-level packages that an import statement imports."""
     if isinstance(node, ast.Import):
@@ -127,97 +68,40 @@ def import_roots(node: ast.Import | ast.ImportFrom) -> list[str]:
     return [(node.module or "").split(".")[0]]
 
 
-def flatten(name: str) -> ModulePart:
-    """One module's source with its relative imports and dropped functions left out."""
-    text = (PACKAGE / f"{name}.py").read_text(encoding="utf-8")
-    tree = ast.parse(text)
-    lines = text.splitlines()
-    keep: list[str] = []
-    imports: list[str] = []
-    needs: list[str] = []
-    for index, node in enumerate(tree.body):
-        if isinstance(node, ast.ImportFrom) and node.level:
-            if node.module is None or any(alias.asname for alias in node.names):
-                raise ValueError(
-                    f"{name}.py: write relative imports as 'from .module import name', without 'as'"
-                )
-            needs += [alias.name for alias in node.names]
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            bad = [root for root in import_roots(node) if root not in ALLOWED_IMPORTS]
-            if bad:
-                raise ValueError(f"{name}.py imports {', '.join(bad)}, which a skill file may not use")
-            imports.append(ast.unparse(node))
-        elif index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            continue
-        elif not (isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in DROPPED.get(name, ())):
-            first = min([node.lineno, *(one.lineno for one in getattr(node, "decorator_list", []))])
-            keep.append("\n".join(lines[first - 1 : node.end_lineno]))
-    body = "\n\n\n".join(keep)
-    return ModulePart(
-        name, sha256(text), body, tuple(imports), tuple(needs), tuple(top_names(ast.parse(body)))
-    )
-
-
 def workflow_specs(workflow: Entry) -> dict[str, dict]:
     """The specs of the workflow and every workflow it uses. Raises ValueError for an agent or a tool node."""
-    specs = {}
-    for one in workflow.tree():
-        if isinstance(one, Agent):
-            raise ValueError(f"{workflow.name} uses the agent {one.name}; a skill file runs without a model")
-        if one.own_tools():
-            raise ValueError(
-                f"{workflow.name} uses the tools {', '.join(sorted(one.own_tools()))}; a skill file can only use AutoScript"
-            )
-        specs[one.name] = one.spec
-    return specs
+    return {one.name: one.spec for one in flows_in(workflow)}
 
 
-def joined(parts: list[ModulePart], extra: list[str]) -> list[str]:
-    """The import lines of all parts, after checking the order of the parts and that no name is defined twice."""
-    defined: dict[str, str] = {}
-    imports: list[str] = []
-    for part in parts:
-        for need in part.needs:
-            if need not in defined:
-                raise ValueError(f"{part.name}.py imports {need}, which no module before it defines")
-        for name in part.defines:
-            if name in defined:
-                raise ValueError(f"{part.name}.py and {defined[name]}.py both define {name}")
-            defined[name] = part.name
-        imports += [line for line in part.imports if line not in imports]
-    for name in extra:
-        if name in defined:
-            raise ValueError(f"the skill's own name {name} is already defined by {defined[name]}.py")
-    return imports
-
-
-def uses_particle_modules(specs: dict[str, dict[str, Any]]) -> bool:
+def uses_particle_modules(specs: dict[str, dict]) -> bool:
     """Whether a workflow needs the particle modules: it uses one of their steps, their camera survey or a survey scan."""
     for spec in specs.values():
         for node in (spec.get("nodes") or {}).values():
             step = step_module.steps.get(node.get("step", ""))
             if step and step.work.__module__.rsplit(".", 1)[-1] in PARTICLE_MODULES:
                 return True
-            if node.get("act") == "acquire.tem_particles" or survey_ports(node):
+            if node.get("act") == "acquire.tem_particles" or survey_ports(
+                "act", node.get("act"), node.get("with") or {}
+            ):
                 return True
     return False
 
 
-PARTICLE_FUNCTIONS = """def camera_only(microscope, **params):
-    '''Camera-only EDMORE experiment with X, Y and nominal return commands.'''
+PARTICLE_FUNCTIONS = '''def camera_only(microscope, **params):
+    """Camera-only EDMORE experiment with X, Y and nominal return commands."""
     outputs = ParticleScope(microscope).act("acquire.tem_particles", **find_particles_inputs(params))
     return {**find_particles_result(outputs), "outputs": outputs}
 
 
 def track(microscope, reference=None, *, mode=None, turn=None, **params):
-    '''One scan. Pass the previous raw reference or a calibrated overlapping reference.'''
+    """One scan. Pass the previous raw reference or a calibrated overlapping reference."""
     inputs = find_particles_inputs(params)
     inputs["reference"] = reference
     if mode is not None:
         inputs["mode"] = mode
     if turn is not None:
         inputs["turn"] = turn
-    record = run_particle_spec(WORKFLOWS, WORKFLOW, ParticleScope(microscope), inputs)
+    record = run_flow(FLOW, ParticleScope(microscope), inputs, (Survey(),))
     if record["status"] != RunStatus.DONE:
         raise RuntimeError(record["error"])
     out = record["outputs"]
@@ -227,7 +111,7 @@ def track(microscope, reference=None, *, mode=None, turn=None, **params):
 
 
 def retrace(microscope, reference, *, tolerance_nm=10, max_corrections=3, **params):
-    # Explicit opt-in return to a saved EDMORE reference, with image verification.
+    """Explicit opt-in return to a saved EDMORE reference, with image verification."""
     scope = ParticleScope(microscope)
     target = np.array(reference["stage_m"], float)
     errors = []
@@ -240,15 +124,16 @@ def retrace(microscope, reference, *, tolerance_nm=10, max_corrections=3, **para
             break
         target = np.array(result["reference"]["stage_m"]) - delta
     return {"verified": errors[-1] <= tolerance_nm, "errors_nm": errors, "result": result}
-"""
+'''
 
 
-def read_workflow(name: str, library: Library | None) -> tuple[Entry, dict[str, dict], str]:
-    """The checked workflow, its specs and its hash. Without a library, the shipped workflows are read."""
+def read_workflow(name: str, library: Library | None) -> tuple[Entry, str, str, list]:
+    """The checked workflow, its hash, its generated code and its flows. Without a library, the shipped ones are read."""
     book = library or Drafts(Library(":memory:", seed=False), shipped=True)
     try:
         workflow = book.workflow(name).check()
-        return workflow, workflow_specs(workflow), workflow.hash()
+        code, _ = generate(workflow)
+        return workflow, workflow.hash(), code, flows_in(workflow)
     finally:
         if library is None:
             book.close()
@@ -268,48 +153,41 @@ def file_header(task: Task, workflow: str, workflow_hash: str, sources: dict[str
 
 def run_function(boundary: TaskBoundary, particle: bool, paired: bool) -> str:
     """The skill's run function, which the scorer calls."""
-    runner = "run_particle_spec" if particle else "run_spec"
-    adapter = "ParticleScope" if particle else "DirectScope"
-    survey_default = '    inputs["mode"] = "TEM_STEM"\n' if paired else ""
+    scope = (
+        "ParticleScope(microscope), inputs, (Survey(),)" if particle else "DirectScope(microscope), inputs"
+    )
     return (
         "def run(microscope: Any, **params: Any) -> dict[str, Any]:\n"
         f"    inputs = {boundary.inputs.__name__}(params)\n"
-        f"{survey_default}"
-        f"    record = {runner}(WORKFLOWS, WORKFLOW, {adapter}(microscope), inputs)\n"
+        + ('    inputs["mode"] = "TEM_STEM"\n' if paired else "")
+        + f"    record = run_flow(FLOW, {scope})\n"
         '    if record["status"] != RunStatus.DONE:\n'
-        "        raise RuntimeError(f\"{WORKFLOW} {record['status']}: {record['error']}\")\n"
+        "        raise RuntimeError(f\"{FLOW.name} {record['status']}: {record['error']}\")\n"
         f'    return {{**{boundary.result.__name__}(record["outputs"]), "outputs": plain(record["outputs"]),\n'
         '            "seconds": record["seconds"], "role_calls": record["role_calls"]}\n'
     )
-
-
-def source_hashes(parts: list[ModulePart]) -> dict[str, str]:
-    """The SHA-256 of each copied module and of challenge.py, by path."""
-    sources = {f"workflow_server/{part.name}.py": part.hash for part in parts}
-    sources["workflow_server/challenge.py"] = sha256(
-        (Path(__file__).parent / "challenge.py").read_text(encoding="utf-8")
-    )
-    return sources
 
 
 def assemble(task: Task, library: Library | None = None, workflow_name: str = "") -> tuple[str, ExportReport]:
     """The text of the skill file for task, and a report of what went into it. workflow_name replaces the task's own workflow."""
     task = Task(task)
     boundary = replace(TASKS[task], workflow=workflow_name) if workflow_name else TASKS[task]
-    workflow, specs, workflow_hash = read_workflow(boundary.workflow, library)
+    workflow, workflow_hash, code, flows = read_workflow(boundary.workflow, library)
+    specs = {one.name: one.spec for one in flows}
     particle = uses_particle_modules(specs)
-    parts = [flatten(name) for name in (MODULES + PARTICLE_MODULES if particle else MODULES)]
     mode = specs[boundary.workflow].get("inputs", {}).get("mode", {})
     paired = (
         particle
         and boundary.workflow == "find_particles"
         and set(mode.get("choices", [])) == {"TEM_STEM", "STEM"}
     )
+    extras = (
+        task == Task.FIND_PARTICLES
+        and boundary.workflow == "find_particles"
+        and "reference" in workflow.inputs
+    )
     functions = list(dict.fromkeys([*boundary.helpers, boundary.inputs, boundary.result]))
     edges = "\n\n\n".join(inspect.getsource(function).rstrip() for function in functions)
-    imports = joined(
-        parts, [function.__name__ for function in functions] + ["SKILL", "WORKFLOWS", "WORKFLOW", "run"]
-    )
     skill = {
         "name": task.value,
         "task": task.value,
@@ -319,21 +197,24 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
         "workflow": boundary.workflow,
         "workflow_hash": workflow_hash,
     }
-    sources = source_hashes(parts)
-    chunks = [file_header(task, boundary.workflow, workflow_hash, sources), "\n".join(imports)]
-    chunks += [f"# ---- workflow_server/{part.name}.py ----\n\n{part.body}" for part in parts]
-    chunks.append(
-        f"# ---- the workflow ----\n\nWORKFLOW = {boundary.workflow!r}\nWORKFLOWS = json.loads({json.dumps(specs, sort_keys=True)!r})"
+    tail = f"FLOW = {identifier(boundary.workflow)}\nSKILL = {skill!r}\n\n\n" + run_function(
+        boundary, particle, paired
     )
-    chunks.append(f"# ---- workflow_server/challenge.py ----\n\n{edges}")
-    chunks.append(f"SKILL = {skill!r}\n\n\n" + run_function(boundary, particle, paired))
-    if (
-        task == Task.FIND_PARTICLES
-        and boundary.workflow == "find_particles"
-        and "reference" in workflow.inputs
-    ):
-        chunks.append(PARTICLE_FUNCTIONS)
-    text = "\n\n\n".join(chunks)
+    if extras:
+        tail += "\n\n" + PARTICLE_FUNCTIONS
+    seeds = reads(code) | reads(tail) | step_seeds(flows) | {"Any"}
+    modules = MODULES + PARTICLE_MODULES if particle else MODULES
+    imports, core, sources = shake(modules, seeds, named(code) | named(tail) | named(edges))
+    sources["workflow_server/challenge.py"] = sha256(
+        (Path(__file__).parent / "challenge.py").read_text(encoding="utf-8")
+    )
+    chunks = [file_header(task, boundary.workflow, workflow_hash, sources), "\n".join(imports), *core]
+    chunks += [
+        f"# ---- the workflows, written out ----\n\n{code}",
+        f"# ---- workflow_server/challenge.py ----\n\n{edges}",
+        tail,
+    ]
+    text = "\n\n\n".join(chunks) + "\n"
     problems = check_skill(text)
     if problems:
         raise ValueError(f"the exported {task} fails its checks: " + "; ".join(problems))

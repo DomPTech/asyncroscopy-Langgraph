@@ -4,7 +4,7 @@ import json
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..authoring.notebook import Trial
 from ..core.roles import ScopeError
@@ -25,22 +25,20 @@ class TwinScan(McpScope):
         return super()._do(role, args)
 
 
-def connect_twin(url: str, tiled: str) -> TwinScan:
-    """Connect to the particle simulator on this computer. Ask the person when the server does not say it simulates."""
+def connect_twin(url: str, tiled: str, ask: Callable[[str], str] = input) -> TwinScan:
+    """Connect to the particle simulator on this computer. ask the person when the server does not say it simulates:
+    older servers may publish only generic device identifiers."""
     scope = TwinScan(url, tiled=tiled, timeout=180)
     if scope.simulated is False or not scope.local:
         scope.close()
         raise ScopeError("Use the local simulated microscope endpoint.")
-    if scope.simulated is None and "twin" not in str(scope.device).lower():
-        # Older servers may publish only generic device identifiers.
-        if (
-            input(
-                f"Device {scope.device} at {url} does not advertise simulation. Type TWIN only if you started the particle simulator here: "
-            )
-            != "TWIN"
-        ):
-            scope.close()
-            raise ScopeError("Simulator identity unconfirmed.")
+    question = (
+        f"Device {scope.device} at {url} does not advertise simulation. "
+        "Type TWIN only if you started the particle simulator here: "
+    )
+    if scope.simulated is None and "twin" not in str(scope.device).lower() and ask(question) != "TWIN":
+        scope.close()
+        raise ScopeError("Simulator identity unconfirmed.")
     return scope
 
 
@@ -58,12 +56,11 @@ def prepare_scan(library: Library, url: str, tiled: str) -> None:
         library.create(
             spec, "Pass diameter and aspect ranges unchanged. Use scan pixel size. No official score."
         )
-        problem = why_not(library.workflow("find_particles"), scope, None)
-        if problem:
-            details = [
-                scope.missing[r] for r in library.workflow("find_particles").roles() if r in scope.missing
-            ]
-            raise ScopeError(" ".join([problem, *details]))
+        workflow = library.workflow("find_particles")
+        if problem := why_not(workflow, scope, None):
+            raise ScopeError(
+                " ".join([problem, *(scope.missing[r] for r in workflow.roles() if r in scope.missing)])
+            )
         print("STEM tools available on", scope.device, "at", url)
 
 

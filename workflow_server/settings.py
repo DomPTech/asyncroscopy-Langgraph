@@ -21,24 +21,17 @@ keys = {
     "search": {"url", "model"},
     "skills": {"url", "folder"},
 }
-text_keys = {
-    "mcp": ("name", "http_host"),
-    "library": ("database",),
-    "agent": ("url", "model", "key_env", "workspace"),
-    "search": ("url", "model"),
-    "skills": ("url", "folder"),
+text_keys = (
+    "mcp.name mcp.http_host library.database agent.url agent.model agent.key_env agent.workspace "
+    "search.url search.model skills.url skills.folder microscope app log"
+).split()
+number_keys = {
+    "mcp.http_port": (int, 1, 65535),
+    "agent.max_turns": (int, 1, 100),
+    "agent.context": (int, 2048, 1048576),
+    "agent.timeout_s": (float, 1, 3600),
 }
-server_keys = {
-    "url",
-    "autoscript",
-    "token_env",
-    "device",
-    "enabled",
-    "exclude",
-    "scan_size",
-    "bench",
-    "notes",
-}
+server_keys = set("url autoscript token_env device enabled exclude scan_size bench notes".split())
 
 
 @dataclass(frozen=True)
@@ -129,11 +122,8 @@ def server_settings(name: Any, given: Any) -> ServerSettings:
         )
     if not isinstance(given, dict):
         raise ValueError(f"server {name} must have url, or autoscript for a simulator")
-    extra = sorted(set(given) - server_keys)
-    if extra:
-        raise ValueError(
-            f"server {name} has unknown keys {', '.join(extra)}; it takes {', '.join(sorted(server_keys))}"
-        )
+    if extra := unknown_keys(f"server {name}", given, server_keys):
+        raise ValueError(extra)
     url, autoscript = str(given.get("url") or "").strip(), str(given.get("autoscript") or "").strip()
     check_address(name, url, autoscript)
     exclude = given.get("exclude") or []
@@ -160,20 +150,33 @@ def server_settings(name: Any, given: Any) -> ServerSettings:
     )
 
 
+def is_http(url: str) -> bool:
+    """Whether url is an http or https address with a host."""
+    parts = urlsplit(url)
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
 def check_address(name: Any, url: str, autoscript: str) -> None:
     """Raise ValueError unless the server has exactly one of an http url and an AutoScript HOST:PORT."""
     if bool(url) == bool(autoscript):
         raise ValueError(f"server {name} needs either url or autoscript")
     if url:
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
+        if not is_http(url):
             raise ValueError(f"server {name}: {url!r} is not an http address")
-        if parts.username or parts.password:
+        if urlsplit(url).username or urlsplit(url).password:
             raise ValueError(
                 f"server {name}: put the token in an environment variable and name it in token_env, not in the address"
             )
     elif not re.match(r"^[^:/\s]+:\d{1,5}$", autoscript):
         raise ValueError(f"server {name}: autoscript must be HOST:PORT, not {autoscript!r}")
+
+
+def unknown_keys(where: str, given: dict[str, Any], allowed: set[str]) -> str:
+    """Name the keys of given that are not allowed, or empty text when there are none."""
+    extra = sorted(set(given) - allowed)
+    return (
+        f"{where} has unknown keys {', '.join(extra)}; it takes {', '.join(sorted(allowed))}" if extra else ""
+    )
 
 
 def section(raw: dict[str, Any], name: str, problems: list[str]) -> dict[str, Any]:
@@ -182,11 +185,8 @@ def section(raw: dict[str, Any], name: str, problems: list[str]) -> dict[str, An
     if not isinstance(value, dict):
         problems.append(f"{name} must be a mapping")
         return {}
-    extra = sorted(set(value) - keys[name])
-    if extra:
-        problems.append(
-            f"{name} has unknown keys {', '.join(extra)}; it takes {', '.join(sorted(keys[name]))}"
-        )
+    if extra := unknown_keys(name, value, keys[name]):
+        problems.append(extra)
     return {
         key: item
         for key, item in value.items()
@@ -194,17 +194,14 @@ def section(raw: dict[str, Any], name: str, problems: list[str]) -> dict[str, An
     }
 
 
-def number(
-    given: dict[str, Any], key: str, kind: type, low: float, high: float, problems: list[str], where: str
-) -> None:
-    """Add a problem when given[key] is set but is not a kind from low to high."""
-    value = given.get(key)
+def check_number(where: str, value: Any, kind: type, low: float, high: float, problems: list[str]) -> None:
+    """Add a problem when value is set but is not a kind from low to high."""
     if value is not None and (
         isinstance(value, bool)
         or not isinstance(value, (int, float) if kind is float else int)
         or not low <= value <= high
     ):
-        problems.append(f"{where}.{key} must be a number from {low} to {high}, not {value!r}")
+        problems.append(f"{where} must be a number from {low} to {high}, not {value!r}")
 
 
 def from_raw(raw: Any) -> Settings:
@@ -216,17 +213,13 @@ def from_raw(raw: Any) -> Settings:
     if extra:
         problems.append(f"unknown keys {', '.join(map(str, extra))}; a config has {', '.join(sorted(tops))}")
     given = {name: section(raw, name, problems) for name in keys}
-    for name, texts in text_keys.items():
-        for key in texts:
-            check_text(f"{name}.{key}", given[name].get(key), problems)
-    for key in ("microscope", "app", "log"):
-        check_text(key, raw.get(key), problems)
-    mcp, agent = given["mcp"], given["agent"]
-    number(mcp, "http_port", int, 1, 65535, problems, "mcp")
-    number(agent, "max_turns", int, 1, 100, problems, "agent")
-    number(agent, "context", int, 2048, 1048576, problems, "agent")
-    number(agent, "timeout_s", float, 1, 3600, problems, "agent")
-    check_network(mcp, problems)
+    for where in text_keys:
+        name, _, key = where.rpartition(".")
+        check_text(where, given[name].get(key) if name else raw.get(key), problems)
+    for where, (kind, low, high) in number_keys.items():
+        name, key = where.split(".")
+        check_number(where, given[name].get(key), kind, low, high, problems)
+    check_network(given["mcp"], problems)
     check_skills(given["skills"], problems)
     servers = read_servers(raw.get("servers") or {}, problems)
     microscope = str(raw.get("microscope") or "")
@@ -240,10 +233,10 @@ def from_raw(raw: Any) -> Settings:
         app=str(raw.get("app") or ""),
         log=str(raw.get("log") or ""),
         servers=tuple(servers),
-        agent=AgentSettings(**agent),
+        agent=AgentSettings(**given["agent"]),
         search=SearchSettings(**given["search"]),
         skills=SkillSettings(**given["skills"]),
-        **mcp,
+        **given["mcp"],
     )
 
 
@@ -258,11 +251,7 @@ def check_skills(skills: dict[str, Any], problems: list[str]) -> None:
     if skills.get("url") and skills.get("folder"):
         problems.append("skills takes url or folder, not both")
     url = skills.get("url")
-    if (
-        isinstance(url, str)
-        and url
-        and (urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname)
-    ):
+    if isinstance(url, str) and url and not is_http(url):
         problems.append(f"skills.url {url!r} is not an http address")
 
 

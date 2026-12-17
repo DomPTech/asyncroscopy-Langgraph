@@ -6,6 +6,7 @@ import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as NotYet
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Callable
@@ -20,8 +21,8 @@ from pydantic import WithJsonSchema
 from .authoring import authoring
 from .authoring.read_spec import unpack
 from .authoring.skill_source import Skills, open_skills
+from .core.runtime import Names, RunStatus, TraceEntry
 from .core.scope import Scope, plain
-from .core.walk_workflow import Names, RunStatus, TraceEntry
 from .graph.agents import Model
 from .graph.graph import Entry, run
 from .library.library import Library
@@ -32,6 +33,7 @@ from .utils import event_log
 from .utils.event_log import Event
 
 longest_wait = 100.0
+reads = {"readOnlyHint": True}
 Object = Annotated[Any, WithJsonSchema({"type": "object"})]
 ServerList = Annotated[Any, WithJsonSchema({"type": "array", "items": {"type": "object"}})]
 services = {
@@ -49,6 +51,9 @@ services = {
 }
 Live = dict[str, Any]
 Reply = authoring.Reply
+no_microscope = "this server was started without a microscope; the person must name its servers in the config"
+Call = MiddlewareContext[CallToolRequestParams]
+Next = CallNext[CallToolRequestParams, ToolResult]
 acting = {"run_workflow": "high", "stop_workflow": "low"}
 unlogged = {"set_connected_servers"}
 policy = (
@@ -59,8 +64,6 @@ instructions = (
     f"A library of microscope workflows. Each one is a graph whose nodes are microscope roles, calculations, tools of connected servers, agents or other workflows. "
     f"1. find_nodes with the task. 2. If a workflow fits, run_workflow. 3. If none fits, read view_workflow with name {authoring.manual_name}, then draft_workflow, then run_workflow. {policy}"
 )
-
-
 after_run = {
     RunStatus.DONE: "it ran without an error, which does not mean it did what the user asked. "
     "Compare each output with the user's goal, in the same unit (outputs are in metres, radians and seconds). "
@@ -75,12 +78,7 @@ after_run = {
 class Lenient(Middleware):
     """Answer a call with wrong arguments with a list of the problems, in place of an error."""
 
-    async def on_call_tool(
-        self,
-        context: MiddlewareContext[CallToolRequestParams],
-        call_next: CallNext[CallToolRequestParams, ToolResult],
-    ) -> ToolResult:
-        """Make the call. When its arguments are wrong, answer with the problems."""
+    async def on_call_tool(self, context: Call, call_next: Next) -> ToolResult:
         try:
             return await call_next(context)
         except ValidationError as problem:
@@ -91,7 +89,7 @@ class Lenient(Middleware):
             )
 
     @staticmethod
-    async def how_to_call(context: MiddlewareContext[CallToolRequestParams], found: list[dict]) -> str:
+    async def how_to_call(context: Call, found: list[dict]) -> str:
         """Name the inputs the tool takes. Keys it does not take belong inside its one object input, when it has one."""
         name = context.message.name
         tool = await context.fastmcp_context.fastmcp.get_tool(name) if context.fastmcp_context else None
@@ -107,12 +105,7 @@ class Lenient(Middleware):
 class CallLog(Middleware):
     """Write each tool call to the event log, with its run_id and error."""
 
-    async def on_call_tool(
-        self,
-        context: MiddlewareContext[CallToolRequestParams],
-        call_next: CallNext[CallToolRequestParams, ToolResult],
-    ) -> ToolResult:
-        """Make the call, and log it."""
+    async def on_call_tool(self, context: Call, call_next: Next) -> ToolResult:
         tool = context.message.name
         with event_log.timed(Event.TOOL, tool=tool) as facts:
             if tool not in unlogged:
@@ -155,20 +148,14 @@ class RunQueue:
         self, library: Library, open_scope: Callable[[], Scope] | None = None, model: Model | None = None
     ) -> None:
         """open_scope connects to the microscope. Without it, every run is refused."""
-        self.library = library
-        self.open_scope = open_scope
-        self.model = model
+        self.library, self.open_scope, self.model = library, open_scope, model
         self.remember: Callable[..., None] | None = None
         self.worker = ThreadPoolExecutor(1, "microscope")
         self.lock = threading.Lock()
         self.scope: Scope | None = None
         self.roles: set[str] | None = None
         self.opening: Future | None = None
-        self.problem = (
-            ""
-            if open_scope
-            else "this server was started without a microscope; the person must name its servers in the config"
-        )
+        self.problem = "" if open_scope else no_microscope
         self.looked = 0.0
         self.runs: dict[str, Live] = {}
 
@@ -200,11 +187,9 @@ class RunQueue:
     def drop(self) -> None:
         """Close the open scope, if there is one, and forget it."""
         scope, self.scope = self.scope, None
-        try:
+        with suppress(Exception):
             if scope:
                 scope.close()
-        except Exception:
-            return
 
     def look(self, wait_s: float = 5.0, again: bool = False, listed: list[Any] | None = None) -> None:
         """Look at the servers in the worker thread, and wait for at most wait_s. It never disturbs a run."""
@@ -223,23 +208,22 @@ class RunQueue:
         except NotYet:
             self.problem = self.problem or "the servers have not answered yet"
         except Exception:
-            return
+            pass
 
     def here(self) -> dict[str, Any] | None:
         """The roles, tools and model that a workflow can use now, or None when no server has answered yet."""
         self.look()
-        return (
-            {
-                "roles": self.roles,
-                "tools": set(self.scope.tools()) if self.scope else set(),
-                "model": bool(self.model),
-                "scan_size": self.scope.info().get("scan_size") if self.scope else None,
-                "bench": self.scope.bench if self.scope else "",
-                "notes": self.scope.notes if self.scope else "",
-            }
-            if self.roles is not None
-            else None
-        )
+        if self.roles is None:
+            return None
+        scope = self.scope
+        return {
+            "roles": self.roles,
+            "tools": set(scope.tools()) if scope else set(),
+            "model": bool(self.model),
+            "scan_size": scope.info().get("scan_size") if scope else None,
+            "bench": scope.bench if scope else "",
+            "notes": scope.notes if scope else "",
+        }
 
     def current(self) -> Live | None:
         """The run that has not ended yet, or None."""
@@ -332,12 +316,11 @@ class RunQueue:
     def progress(self) -> dict[str, Any]:
         """Counts of the instrument calls of the current run."""
         calls = list(self.scope.calls) if self.scope else []
-        failed = [call for call in calls if call["error"]]
         return {
             "tool_calls": len(calls),
             "acquisitions": sum(call["role"].startswith("acquire.") for call in calls),
             "last_call": calls[-1]["role"] if calls else None,
-            "failed_calls": len(failed),
+            "failed_calls": sum(bool(call["error"]) for call in calls),
         }
 
 
@@ -378,10 +361,10 @@ def reply(record: Live, runner: RunQueue | None = None, wait_s: float = 0.0) -> 
         out["at_node"] = trace[-1]["node"]
     if going:
         out["progress"] = {**runner.progress(), "step": out.get("at_node")}
-        again = (
-            f"still running. Call workflow_status with run_id {record['run_id']}, or stop_workflow to end it"
-        )
-        return {**out, "next": again}
+        return {
+            **out,
+            "next": f"still running. Call workflow_status with run_id {record['run_id']}, or stop_workflow to end it",
+        }
     out["ended"] = record["started"] + (record.get("seconds") or 0)
     out["seconds"], out["calls"] = record.get("seconds"), record.get("role_calls")
     for key in ("left_changed", "lesson"):
@@ -399,8 +382,7 @@ def reply(record: Live, runner: RunQueue | None = None, wait_s: float = 0.0) -> 
 
 def start_log(library: Library, settings: Settings) -> None:
     """Write the log where the config says, or else in the folder logs beside the library file."""
-    place = log_folder(library, settings)
-    if place:
+    if place := log_folder(library, settings):
         event_log.start(place)
 
 
@@ -449,9 +431,7 @@ def make_server(
     synced(library, skills)
     server = FastMCP(settings.name, instructions=instructions, middleware=[CallLog(), Lenient()])
     server.runner, server.skills = runner, skills
-    add_library_tools(server, library, settings, instance, finder)
-    add_run_tools(server, library)
-    add_server_tools(server)
+    add_tools(server, library, settings, instance, finder)
     return server
 
 
@@ -460,18 +440,33 @@ def synced(library: Library, skills: Skills | None) -> list[str]:
     return skills.sync(library) if skills else []
 
 
-def add_library_tools(
-    server: FastMCP, library: Library, settings: Settings, instance: str, finder: Finder
-) -> None:
-    """Add the tools that describe the server, search the library, read workflows and write them."""
+def servers_reply(runner: RunQueue) -> Reply:
+    """The connected servers and their state, and which one is the microscope."""
+    scope = runner.scope
+    return {
+        "ok": True,
+        "microscope": scope.microscope.settings.name if getattr(scope, "microscope", None) else None,
+        "problem": runner.problem,
+        "servers": scope.status() if hasattr(scope, "status") else [],
+    }
+
+
+def add_tools(server: FastMCP, library: Library, settings: Settings, instance: str, finder: Finder) -> None:
+    """Add the tools: describe the server, search, read and write workflows, run them, and set the servers."""
     runner, skills = server.runner, server.skills
-    reads = {"readOnlyHint": True}
+
+    def answer(find: Callable[[str], Live], run_id: str, wait_s: float) -> Reply:
+        """The reply about the run that find gives, or what to do for an unknown run_id."""
+        try:
+            return reply(find(run_id), runner, wait_s)
+        except KeyError as problem:
+            return authoring.fail(authoring.say(problem), "call list_runs for the run ids")
 
     @server.tool(output_schema=None, annotations=reads)
     def endpoint_info() -> dict:
         """What this server offers, for apps."""
         names = list(dict.fromkeys(name for group in services.values() for name in group.values()))
-        info = runner.scope.info() if runner.scope else {}
+        scope = runner.scope
         return {
             "role": "agent_server",
             "name": settings.name,
@@ -480,12 +475,12 @@ def add_library_tools(
             "urls": {},
             "tools": {name: {"acts": name in acting} for name in names},
             "risks": {name: acting.get(name, "low") for name in names},
-            "simulated": info.get("simulated"),
+            "simulated": scope.info().get("simulated") if scope else None,
             "approvals": policy,
             "agent_model": settings.agent.model or None,
             "microscope": {
-                "backend": runner.scope.kind if runner.scope else None,
-                "bench": runner.scope.bench if runner.scope else None,
+                "backend": scope.kind if scope else None,
+                "bench": scope.bench if scope else None,
                 "connected": bool(runner.roles),
                 "problem": runner.problem,
             },
@@ -519,12 +514,6 @@ def add_library_tools(
         Read view_workflow with name write_a_workflow first."""
         return authoring.manage(library, action, name, spec, guide, reason, finder=finder, skills=skills)
 
-
-def add_run_tools(server: FastMCP, library: Library) -> None:
-    """Add the tools that start, follow, stop and list runs."""
-    runner, skills = server.runner, server.skills
-    reads = {"readOnlyHint": True}
-
     @server.tool(output_schema=None)
     def run_workflow(name: str = "", inputs: Object = None, wait_s: float = 30.0) -> dict:
         """Run a workflow on the connected instruments. inputs holds only the values that differ from the defaults.
@@ -536,48 +525,21 @@ def add_run_tools(server: FastMCP, library: Library) -> None:
     @server.tool(output_schema=None, annotations=reads)
     def workflow_status(run_id: str = "", wait_s: float = 30.0) -> dict:
         """See how a run is going, or its result. It waits up to wait_s seconds (at most 100) for the run to end."""
-        try:
-            return reply(runner.find(run_id), runner, wait_s)
-        except KeyError as problem:
-            return authoring.fail(authoring.say(problem), "call list_runs for the run ids")
+        return answer(runner.find, run_id, wait_s)
 
     @server.tool(output_schema=None)
     def stop_workflow(run_id: str = "") -> dict:
         """Stop a run before its next instrument call. Settings the workflow promised to restore are put back."""
-        try:
-            return reply(runner.stop(run_id), runner, 15.0)
-        except KeyError as problem:
-            return authoring.fail(authoring.say(problem), "call list_runs for the run ids")
+        return answer(runner.stop, run_id, 15.0)
 
     @server.tool(output_schema=None, annotations=reads)
     def list_runs(limit: int = 10, name: str = "") -> dict:
         """List the latest runs, newest first. name keeps the runs of one workflow."""
-        live = [
-            record
-            for record in reversed(list(runner.runs.values()))
-            if not name or record["workflow"] == name
-        ]
+        live = [record for record in reversed(runner.runs.values()) if not name or record["workflow"] == name]
         known = {record["run_id"] for record in live}
         rows = live + [row for row in library.runs(name or None, max(1, limit)) if row["run_id"] not in known]
         rows = sorted(rows, key=lambda row: -row["started"])[: max(1, limit)]
         return {"ok": True, "runs": [listed_run(row) for row in rows]}
-
-
-def servers_reply(runner: RunQueue) -> Reply:
-    """The connected servers and their state, and which one is the microscope."""
-    scope = runner.scope
-    return {
-        "ok": True,
-        "microscope": scope.microscope.settings.name if getattr(scope, "microscope", None) else None,
-        "problem": runner.problem,
-        "servers": scope.status() if hasattr(scope, "status") else [],
-    }
-
-
-def add_server_tools(server: FastMCP) -> None:
-    """Add the tools that show and set the servers whose tools a workflow can use."""
-    runner = server.runner
-    reads = {"readOnlyHint": True}
 
     @server.tool(output_schema=None, annotations=reads)
     def connected_servers() -> dict:

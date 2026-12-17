@@ -40,18 +40,16 @@ def keyword_order(query: str, items: list[Item]) -> list[int]:
     db = sqlite3.connect(":memory:")
     try:
         db.execute("create virtual table texts using fts5(name, about, body, tokenize='porter unicode61')")
-        db.executemany(
-            "insert into texts(rowid, name, about, body) values(?,?,?,?)",
-            [
-                (
-                    i,
-                    " ".join(words(item["name"])),
-                    item["about"].replace("_", " "),
-                    item["body"].replace("_", " "),
-                )
-                for i, item in enumerate(items)
-            ],
-        )
+        texts = [
+            (
+                i,
+                " ".join(words(item["name"])),
+                item["about"].replace("_", " "),
+                item["body"].replace("_", " "),
+            )
+            for i, item in enumerate(items)
+        ]
+        db.executemany("insert into texts(rowid, name, about, body) values(?,?,?,?)", texts)
         found = []
         for joiner in (" AND ", " OR "):
             rows = db.execute(

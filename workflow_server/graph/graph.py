@@ -1,7 +1,7 @@
-"""The entries of the library, workflows and agents: how they are checked, and how a run goes through LangGraph.
+"""The entries of the library, workflows and agents: how they are checked, and how a run goes.
 
-An Entry wraps the JSON of one workflow or agent, its spec. problems() lists what is wrong with it. run() starts a Job,
-which is walk_workflow.Runner with LangGraph, agents and the tools of other servers added.
+An Entry wraps the JSON of one workflow or agent, its spec, and is a Flow that a Run can enter. problems() lists what
+is wrong with it. run() starts a Job: a Run that also has tools and agents, and walks workflows through LangGraph.
 """
 
 import ast
@@ -9,53 +9,30 @@ import hashlib
 import json
 import re
 import uuid
-from typing import TYPE_CHECKING, Annotated, Any, Callable, Iterator, TypedDict, cast
-
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.state import CompiledStateGraph
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 
 from ..core import steps as step_module
-from ..core.expressions import expressions_in, fill, is_expression, parse, references
-from ..core.particle_scope import SurveyRunner, scope_for_workflow, survey_ports
-from ..core.roles import Rule, ScopeError, ValueType, check_args, check_value, roles, types
-from ..core.walk_workflow import END as LAST
-from ..core.walk_workflow import START as FIRST
-from ..core.walk_workflow import (
-    Edge,
-    Names,
-    NodeKind,
-    Rules,
-    RunRecord,
-    Spec,
-    TraceEntry,
-    base_ports,
-    in_order,
-    next_node,
-    reachable,
-    restored,
-    run_record,
-    step_limit,
+from ..core.expressions import (
+    compiled,
+    expressions_in,
+    is_expression,
+    parse,
+    references,
+    source_of,
+    to_python,
 )
-from ..core.walk_workflow import edge_condition as condition
-from ..core.walk_workflow import edge_routes as routes
+from ..core.particle_scope import Survey, scope_for_workflow, survey_ports
+from ..core.roles import NodeKind, Rule, Rules, ScopeError, ValueType, check_args, check_value, roles, types
+from ..core.runtime import END, START, Flow, Names, Node, Run, RunRecord, TraceEntry, run_record
 from ..utils import event_log
 from ..utils.event_log import Event
 from .agents import converse
-from .graph_checks import (
-    Link,
-    arrows,
-    close_to,
-    edge_problems,
-    is_number,
-    is_whole,
-    name_rule,
-    reach,
-    rule_problems,
-    unit_problems,
-)
+from .checks import close_to, edge_problems, is_number, is_whole, name_rule, rule_problems, unit_problems
+from .ir import Branch, Link, NodeSpec, Spec, Switch, arrows, node_spec, reach, reachable, restored, routes
 from .tools import tool_inputs, tool_outputs
 
 workflow_keys = {"name", "description", "inputs", "nodes", "edges", "outputs", "restore", "max_seconds"}
+group_keys = {"inputs", "nodes", "edges", "outputs", "restore", "max_seconds"}
 agent_keys = {
     "name",
     "description",
@@ -73,22 +50,8 @@ SKILL = "skill"  # an agent node may name another agent whose task it takes on
 taken = {"inputs", "visits", "start", "end", "first", "pi", "true", "false", "none"}
 logged = ("workflow", "backend", "bench", "status", "error", "seconds", "role_calls", "inputs", "outputs")
 
-
 Remember = Callable[["Agent", str, Names], None]
 Memo = dict[tuple[str, bool, tuple[str, ...]], list[str]]
-
-
-def merge(old: dict[str, Any] | None, new: dict[str, Any] | None) -> dict[str, Any]:
-    """Join two dicts of state. The values of new win."""
-    return {**(old or {}), **(new or {})}
-
-
-class State(TypedDict, total=False):
-    """What LangGraph carries from node to node."""
-
-    inputs: Names
-    outputs: Annotated[dict[str, Names], merge]
-    visits: Annotated[dict[str, int], merge]
 
 
 class Shelf:
@@ -124,10 +87,10 @@ def entry(
     return (Agent if is_agent(spec) else Workflow)(spec, book, above, memo)
 
 
-class Entry:
+class Entry(Flow):
     """One workflow or agent. above holds the names of the entries it runs inside, to stop it from running itself."""
 
-    keys: frozenset[str] = frozenset()
+    keys: frozenset[str] | set[str] = frozenset()
     word = ""
     parts: tuple["Entry", ...] = ()
 
@@ -144,6 +107,7 @@ class Entry:
         self.name = str(self.spec.get("name", ""))
         self.above = (*above, self.name)
         self.inputs = self.spec.get("inputs") or {}
+        self.max_seconds = self.spec.get("max_seconds")
 
     def child(self, name: str, agent: bool = False) -> "Entry":
         """The workflow or agent that this entry names. It may not run itself or nest too deep."""
@@ -171,7 +135,7 @@ class Entry:
         return self.memo[key]
 
     def children(self) -> dict[str, "Entry"]:
-        """The workflows and agents that this entry runs, by name."""
+        """The workflows, groups and agents that this entry runs, by name."""
         return {}
 
     def own_roles(self, reading: bool) -> set[str]:
@@ -187,7 +151,6 @@ class Entry:
         return set()
 
     def _problems(self) -> list[str]:
-        """What is wrong with this entry. Each kind of entry gives its own checks."""
         return []
 
     def tree(self) -> Iterator["Entry"]:
@@ -197,16 +160,17 @@ class Entry:
                 yield from part.tree()
             return
         yield self
-        for child in self.children().values():
-            yield from child.tree()
+        for one in self.children().values():
+            yield from one.tree()
 
     def hash(self) -> str:
         """A hash of the spec and of every workflow inside it."""
-        parts = {
-            "spec": self.spec,
-            "workflows": {name: child.hash() for name, child in sorted(self.children().items())},
+        named = {
+            name: one.hash() for name, one in sorted(self.children().items()) if not isinstance(one, Group)
         }
-        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+        return hashlib.sha256(
+            json.dumps({"spec": self.spec, "workflows": named}, sort_keys=True).encode()
+        ).hexdigest()
 
     def roles(self, reading: bool = False, inputs: Names | None = None) -> set[str]:
         """The roles a run needs. A workflow given its inputs leaves out the branches they rule out."""
@@ -214,11 +178,7 @@ class Entry:
 
     def defaults(self) -> Names:
         """The inputs that have a default, at that default."""
-        return {
-            name: rule["default"]
-            for name, rule in (self.spec.get("inputs") or {}).items()
-            if "default" in rule
-        }
+        return {name: rule["default"] for name, rule in self.inputs.items() if "default" in rule}
 
     def outside(self) -> set[str]:
         """The connected tools that this entry and every entry inside it use."""
@@ -299,7 +259,11 @@ class Agent(Entry):
     ) -> None:
         super().__init__(spec, book, above, memo)
         self.answer: Rules = self.spec.get("answer") or {}
+        self.outputs = tuple(self.answer)
         self.tools: list[str] = self.spec.get("tools") or []
+
+    def walk(self, run: Run, inputs: Names) -> Names:
+        return converse(cast("Job", run), self, inputs)
 
     def children(self) -> dict[str, Entry]:
         return {name: self.helper(name) for name in self.tools if name not in roles and "." not in name}
@@ -318,8 +282,13 @@ class Agent(Entry):
             "tools": list(dict.fromkeys([*self.tools, *skill.tools])),
             "skill": f"{self.spec['skill']}\n\n# Skill: {skill.name}\n\n{skill.spec['skill']}",
         }
-        copied = ("model", "max_turns", "max_seconds")
-        spec.update({key: skill.spec[key] for key in copied if skill.spec.get(key) is not None})
+        spec.update(
+            {
+                key: skill.spec[key]
+                for key in ("model", "max_turns", "max_seconds")
+                if skill.spec.get(key) is not None
+            }
+        )
         joined = Agent(spec, self.book, self.above[:-1], self.memo)
         joined.parts = (self, skill)
         return joined
@@ -327,7 +296,7 @@ class Agent(Entry):
     def leaves(self) -> set[str]:
         """The roles that the agent can set and read, and those its helpers leave changed."""
         used = {name for name in self.own_roles(False) if roles[name].can_act and roles[name].can_read}
-        return used.union(*(child.leaves() for child in self.children().values()))
+        return used.union(*(one.leaves() for one in self.children().values()))
 
     def own_roles(self, reading: bool) -> set[str]:
         return {name for name in self.tools if name in roles and not (reading and roles[name].can_act)}
@@ -364,8 +333,7 @@ class Agent(Entry):
         clashes = {name for name in called if called.count(name) > 1 or name in ("answer", "give_up")}
         for name in sorted(clashes):
             bad.append(
-                f"tools: two tools would both be called {name}, "
-                "or it is the name of answer or give_up; leave one out"
+                f"tools: two tools would both be called {name}, or it is the name of answer or give_up; leave one out"
             )
         return bad
 
@@ -376,19 +344,21 @@ class Agent(Entry):
         if name in roles:
             return ""
         if "." in name:
-            known = self.book.tool(name)
-            return "" if known else f"there is no role or connected tool {name!r}.{close_to(name, roles)}"
+            return (
+                ""
+                if self.book.tool(name)
+                else f"there is no role or connected tool {name!r}.{close_to(name, roles)}"
+            )
         if name in step_module.steps:
             return f"{name} is a step, and an agent can only use roles, connected tools, workflows and agents"
         inner = self.inner_problems(name, is_agent(self.book.spec(name)))
         if not inner:
             return ""
-        names_it = inner[0].startswith(("there is no", f"{name} would"))
-        return inner[0] if names_it else f"{name}: {inner[0]}"
+        return inner[0] if inner[0].startswith(("there is no", f"{name} would")) else f"{name}: {inner[0]}"
 
 
 class Workflow(Entry):
-    """Nodes joined by edges, with inputs and outputs."""
+    """Nodes joined by routes, with inputs and outputs."""
 
     word = "workflow"
     keys = workflow_keys
@@ -398,20 +368,60 @@ class Workflow(Entry):
     ) -> None:
         super().__init__(spec, book, above, memo)
         self.nodes: dict[str, Spec] = self.spec.get("nodes") or {}
-        self.edges: list = in_order(self.spec)
         self.outputs: Names = self.spec.get("outputs") or {}
+        self.sound: dict[str, Spec] = {}
+
+    # ---- as a flow ----
+
+    def restores(self, inputs: Names) -> list[str]:
+        return restored(self.spec, inputs)
+
+    def walk(self, run: Run, inputs: Names) -> Names:
+        from .compile import walk
+
+        return walk(self, cast("Job", run), inputs)
+
+    def node(self, name: str) -> Node:
+        """The node name as a Run runs it, with its target found and its expressions compiled."""
+        typed = node_spec(name, self.nodes[name])
+        target: Any = typed.target
+        if typed.kind in (NodeKind.WORKFLOW, NodeKind.AGENT, NodeKind.GROUP):
+            target = self.inner(typed)
+        ports = self.ports(self.nodes[name]) if typed.kind in (NodeKind.TOOL, NodeKind.AGENT) else None
+        return Node(
+            name,
+            typed.kind,
+            target,
+            compiled(source_of(typed.given)),
+            typed.collect,
+            compiled(to_python(typed.each)) if typed.each is not None else None,
+            typed.alias,
+            ports,
+        )
+
+    # ---- what it holds ----
+
+    def inner(self, typed: NodeSpec) -> Entry:
+        """The workflow, agent or group that a node runs."""
+        if typed.kind is NodeKind.GROUP:
+            return Group(self, typed.name)
+        if typed.kind is NodeKind.AGENT:
+            return self.agent_of(self.nodes[typed.name])
+        return self.child(typed.target)
 
     def children(self) -> dict[str, Entry]:
-        found = {}
-        for node in self.nodes.values():
+        found: dict[str, Entry] = {}
+        for name, node in self.nodes.items():
             if NodeKind.WORKFLOW in node:
                 found[node[NodeKind.WORKFLOW]] = self.child(node[NodeKind.WORKFLOW])
             if NodeKind.AGENT in node:
-                name = node[NodeKind.AGENT]
-                found[f"{name}+{node[SKILL]}" if SKILL in node else name] = self.agent_of(node)
+                agent = node[NodeKind.AGENT]
+                found[f"{agent}+{node[SKILL]}" if SKILL in node else agent] = self.agent_of(node)
+            if NodeKind.GROUP in node:
+                found[f"{self.name}.{name}"] = Group(self, name)
         return found
 
-    def agent_of(self, node: Spec) -> Agent:
+    def agent_of(self, node: Spec) -> "Agent":
         """The agent of an agent node, given the node's skill if it names one."""
         agent = cast(Agent, self.child(node[NodeKind.AGENT], True))
         return agent.taking(cast(Agent, self.child(node[SKILL], True))) if SKILL in node else agent
@@ -432,11 +442,11 @@ class Workflow(Entry):
                 "restore": restored(self.spec, inputs),
             },
             self.book,
-            self.above,
+            self.above[:-1],
             self.memo,
         )
         return part.own_roles(reading) | {
-            role for child in part.children().values() for role in child.roles(reading)
+            role for one in part.children().values() for role in one.roles(reading)
         }
 
     def leaves(self) -> set[str]:
@@ -446,8 +456,8 @@ class Workflow(Entry):
             for node in self.nodes.values()
             if NodeKind.ACT in node and roles[node[NodeKind.ACT]].can_read
         }
-        for child in self.children().values():
-            used |= child.leaves()
+        for one in self.children().values():
+            used |= one.leaves()
         return used - set(self.spec.get("restore") or [])
 
     def own_tools(self) -> set[str]:
@@ -459,14 +469,12 @@ class Workflow(Entry):
         if not isinstance(self.nodes, dict) or not isinstance(self.inputs, dict):
             return found
         for node in self.nodes.values():
-            if not isinstance(node, dict):
-                continue
-            given = node.get("with")
+            given = node.get("with") if isinstance(node, dict) else None
             if not isinstance(given, dict):
                 continue
             try:
                 takes = self.ports(node)[0]
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, StopIteration):
                 continue
             for key, value in given.items():
                 name = value[len("{inputs.") : -1] if isinstance(value, str) else ""
@@ -482,16 +490,29 @@ class Workflow(Entry):
 
     def ports(self, node: Spec) -> tuple[Rules, Rules]:
         """The rules of what a node takes and what it gives."""
-        known = survey_ports(node) or base_ports(node)
+        kind = next(kind for kind in NodeKind if kind in node)
+        target = node[kind]
+        known = survey_ports(kind, target, node.get("with") or {})
         if known:
             return known
-        if NodeKind.TOOL in node:
-            return tool_inputs(self.book.tool(node[NodeKind.TOOL])), tool_outputs
-        if NodeKind.AGENT in node:
+        if kind is NodeKind.ACT:
+            return roles[target].sets, roles[target].outputs(False)
+        if kind is NodeKind.READ:
+            return {}, roles[target].outputs(True)
+        if kind is NodeKind.STEP:
+            return step_module.steps[target].inputs, step_module.steps[target].outputs
+        if kind is NodeKind.TOOL:
+            return tool_inputs(self.book.tool(target)), tool_outputs
+        if kind is NodeKind.AGENT:
             agent = self.agent_of(node)
             return agent.inputs, agent.answer
-        child = self.child(node[NodeKind.WORKFLOW])
-        return child.inputs, {name: {"type": ValueType.ANY} for name in child.outputs}
+        inner = self.child(target) if kind is NodeKind.WORKFLOW else Group(self, self._name_of(node))
+        return inner.inputs, {name: {"type": ValueType.ANY} for name in inner.outputs}
+
+    def _name_of(self, node: Spec) -> str:
+        return next(name for name, one in self.nodes.items() if one is node)
+
+    # ---- checks ----
 
     def _problems(self) -> list[str]:
         bad = self._head_problems()
@@ -504,18 +525,20 @@ class Workflow(Entry):
             return bad + ["nodes is empty"]
         if len(self.nodes) > 60:
             bad.append("a workflow may have at most 60 nodes")
-        bad += rule_problems("input", self.inputs)
-        sound, node_problems = self._node_problems()
-        bad += node_problems + self._restore_problems() + edge_problems(self.edges, self.nodes)
+        bad += self._input_problems()
+        self.sound, node_problems = self._node_problems()
+        bad += node_problems + self._restore_problems() + edge_problems(self.spec)
         try:
-            links = list(arrows(self.edges))
+            links = arrows(routes(self.spec))
         except Exception:
             return bad
-        self.sound = sound
-        for name, node in sound.items():
+        for name, node in self.sound.items():
             bad += self._given_problems(name, node, links)
         bad += self._condition_problems(links) + self._output_problems(links)
         return list(dict.fromkeys(bad))
+
+    def _input_problems(self) -> list[str]:
+        return rule_problems("input", self.inputs)
 
     def _restore_problems(self) -> list[str]:
         """The roles in restore that cannot be both read and set."""
@@ -527,12 +550,16 @@ class Workflow(Entry):
         ]
 
     def _condition_problems(self, links: list[Link]) -> list[str]:
-        """What is wrong with the names that the edge conditions read."""
+        """What is wrong with the names that the edge conditions and switches read."""
         bad = []
-        for edge in routes(self.edges):
-            if edge["when"] is not None:
-                where = f"the edge from {edge['from']}"
-                bad += self._reference_problems(where, condition(edge), edge["from"], links, after=True)
+        for one in routes(self.spec):
+            if isinstance(one, (Branch, Switch)):
+                where = (
+                    f"the repeat of {one.source}"
+                    if isinstance(one, Branch) and one.repeat
+                    else f"the edge from {one.source}"
+                )
+                bad += self._reference_problems(where, one.label, one.source, links, after=True)
         return bad
 
     def _output_problems(self, links: list[Link]) -> list[str]:
@@ -543,7 +570,7 @@ class Workflow(Entry):
             if not texts:
                 bad.append(f'output {name} must be an expression such as "{{node.output}}"')
             for text in texts:
-                bad += self._reference_problems(f"output {name}", text, LAST, links)
+                bad += self._reference_problems(f"output {name}", text, END, links)
         return bad
 
     def _node_problems(self) -> tuple[dict[str, Spec], list[str]]:
@@ -558,23 +585,42 @@ class Workflow(Entry):
             if not isinstance(node, dict):
                 bad.append(f"node {name} must be an object")
                 continue
-            allowed = {*node_kinds, "with", "collect"} | ({SKILL} if NodeKind.AGENT in node else set())
+            allowed = {*node_kinds, "with", "collect", "map", "as", "repeat"} | (
+                {SKILL} if NodeKind.AGENT in node else set()
+            )
             extra = sorted(set(node) - allowed)
             if extra:
                 bad.append(
                     f"node {name} has unknown keys {', '.join(extra)}; it has one of {kind_words}, "
-                    f"then with and collect, and an agent node may name a {SKILL}"
+                    f"then with, collect, map, as and repeat, and an agent node may name a {SKILL}"
                 )
             kinds = [kind for kind in node_kinds if kind in node]
             if len(kinds) != 1:
                 bad.append(f"node {name} needs exactly one of {kind_words}")
                 continue
-            problem = self._target_problem(kinds[0], node[kinds[0]]) or self._skill_problem(node)
+            problem = (
+                self._target_problem(name, kinds[0], node[kinds[0]])
+                or self._skill_problem(node)
+                or self._map_problem(name, node)
+            )
             if problem:
                 bad.append(f"node {name}: {problem}")
             else:
                 sound[name] = node
         return sound, bad
+
+    def _map_problem(self, name: str, node: Spec) -> str:
+        """What is wrong with the map and as of a node, or ""."""
+        if "map" not in node:
+            return "as names the item of a map; add map" if "as" in node else ""
+        if not is_expression(node["map"]):
+            return 'map must be an expression that gives a list, such as "{grid.points}"'
+        alias = node.get("as", "item")
+        if not isinstance(alias, str) or not name_rule.match(alias) or alias in taken or alias in self.nodes:
+            return f"as must be a new name for the item, not {alias!r}"
+        if node.get("collect"):
+            return "a node that maps gives all already; leave out collect"
+        return ""
 
     def _skill_problem(self, node: Spec) -> str:
         """What is wrong with the skill that an agent node names, or "" when it is right."""
@@ -585,19 +631,26 @@ class Workflow(Entry):
         inner = self.inner_problems(node[SKILL], True) or self.agent_of(node).problems()
         return f"skill {node[SKILL]}: {inner[0]}" if inner else ""
 
-    def _target_problem(self, kind: NodeKind, target: Any) -> str:
-        """What is wrong with the role, step, tool, agent or workflow that a node names."""
+    def _target_problem(self, name: str, kind: NodeKind, target: Any) -> str:
+        """What is wrong with the role, step, tool, agent, workflow or group that a node names."""
         if kind in (NodeKind.ACT, NodeKind.READ):
             return self._role_problem(kind, target)
         if kind is NodeKind.STEP:
             steps = step_module.steps
-            if target not in steps:
-                return f"there is no step {target!r}.{close_to(target, steps)} Steps: {', '.join(steps)}"
-            return ""
+            return (
+                ""
+                if target in steps
+                else f"there is no step {target!r}.{close_to(target, steps)} Steps: {', '.join(steps)}"
+            )
         if kind is NodeKind.TOOL:
             if not self.book.tool(target):
                 return f"there is no connected tool {target!r}; find its whole name, server.tool, with find_nodes"
             return ""
+        if kind is NodeKind.GROUP:
+            if not isinstance(target, dict):
+                return "group must be an object with nodes, edges and outputs, like a workflow"
+            inner = Group(self, name).problems()
+            return f"group: {inner[0]}" if inner else ""
         inner = self.inner_problems(target, kind is NodeKind.AGENT)
         return inner[0] if inner else ""
 
@@ -612,25 +665,29 @@ class Workflow(Entry):
         return ""
 
     def _given_problems(self, name: str, node: Spec, links: list[Link]) -> list[str]:
-        """What is wrong with the inputs that a node is given in with."""
+        """What is wrong with the inputs that a node is given in with, and with the list it maps over."""
         takes, _ = self.ports(node)
         given = node.get("with") or {}
         if not isinstance(given, dict):
             return [f"node {name}: with must be an object"]
         target = next(node[kind] for kind in node_kinds if kind in node)
+        shown = target if isinstance(target, str) else name
         bad = [
-            f"node {name}: {target} has no input {key!r}.{close_to(key, takes)} It takes {', '.join(takes) or 'nothing'}"
+            f"node {name}: {shown} has no input {key!r}.{close_to(key, takes)} It takes {', '.join(takes) or 'nothing'}"
             for key in sorted(set(given) - set(takes))
         ]
         for key, rule in takes.items():
             if key not in given or (given[key] is None and "default" not in rule):
                 if "default" not in rule:
                     about = f"{rule.get('type', 'any')} {rule.get('unit', '')}: {rule.get('doc', '')}"
-                    bad.append(f"node {name}: {target} needs {key} ({about})")
+                    bad.append(f"node {name}: {shown} needs {key} ({about})")
             else:
                 bad += self._value_problems(f"node {name} {key}", given[key], rule)
+        local = {node.get("as", "item")} if "map" in node else set()
         for text in expressions_in(given):
-            bad += self._reference_problems(f"node {name}", text, name, links)
+            bad += self._reference_problems(f"node {name}", text, name, links, local=local)
+        if "map" in node:
+            bad += self._reference_problems(f"node {name} map", node["map"][1:-1], name, links)
         return bad
 
     def _value_problems(self, where: str, value: Any, rule: Rule) -> list[str]:
@@ -657,12 +714,12 @@ class Workflow(Entry):
         if isinstance(value, list):
             return [
                 bad
-                for i, item in enumerate(value)
-                for bad in self._unbraced_problems(f"{where}[{i}]", item, unit)
+                for i, one in enumerate(value)
+                for bad in self._unbraced_problems(f"{where}[{i}]", one, unit)
             ]
         if isinstance(value, dict):
             return [
-                bad for key, item in value.items() for bad in self._unbraced_problems(f"{where}.{key}", item)
+                bad for key, one in value.items() for bad in self._unbraced_problems(f"{where}.{key}", one)
             ]
         if not isinstance(value, str) or is_expression(value):
             return []
@@ -703,25 +760,35 @@ class Workflow(Entry):
         owner, field = tree.value.id, tree.attr
         if owner == "inputs":
             rule = self.inputs.get(field)
-        elif owner in self.sound:
+        elif owner in self.sound and "map" not in self.sound[owner]:
             rule = self.ports(self.sound[owner])[1].get(field)
         else:
             rule = None
         return rule if isinstance(rule, dict) else {}
 
     def _reference_problems(
-        self, where: str, text: str, at: str, links: list[Link], after: bool = False
+        self,
+        where: str,
+        text: str,
+        at: str,
+        links: list[Link],
+        after: bool = False,
+        local: frozenset[str] | set[str] = frozenset(),
     ) -> list[str]:
         """What is wrong with the names that an expression reads.
 
         at is the node that solves the expression, and after says that it does so once that node has run."""
         try:
             found = references(text)
+            to_python(text)
         except ValueError as problem:
             return [f"{where}: {problem}"]
         bad = []
+        made = routes(self.spec)
         for name, attributes, inside_first in found:
             first = attributes[0] if attributes else None
+            if name in local:
+                continue
             if name == "inputs":
                 if first and first not in self.inputs:
                     known = ", ".join(self.inputs) or "none"
@@ -733,7 +800,7 @@ class Workflow(Entry):
                 bad.append(f"{name!r} in {text!r} is not a node or inputs.{close_to(name, self.nodes)}")
             elif name in self.sound:
                 bad += self._read_problems(name, first)
-                early = at in reach(FIRST, links, without=name) or (name == at and not after)
+                early = at in reach(START, made, without=name) or (name == at and not after)
                 if early and not inside_first:
                     read = f"{name}.{first}" if first else name
                     bad.append(f"{name} may not have run yet; use first({read}, another value)")
@@ -741,57 +808,62 @@ class Workflow(Entry):
 
     def _read_problems(self, name: str, output: str | None) -> list[str]:
         """The problem when node name has no such output."""
-        _, gives = self.ports(self.nodes[name])
-        offered = [*gives, "used", *(["all"] if self.nodes[name].get("collect") else [])]
+        node = self.nodes[name]
+        if "map" in node:
+            offered = ["all", "count"]
+        else:
+            offered = [*self.ports(node)[1], "used", *(["all"] if node.get("collect") else [])]
         if not output or output in offered:
             return []
-        collect = ' Add "collect": true to that node to use .all.'
-        hint = collect if output == "all" else close_to(output, offered)
+        hint = (
+            ' Add "collect": true to that node to use .all.' if output == "all" else close_to(output, offered)
+        )
         return [f"node {name} has no output {output!r}.{hint} It gives {', '.join(offered) or 'nothing'}"]
 
-    def graph(self, job: "Job | None" = None) -> CompiledStateGraph:
-        """The workflow as a compiled LangGraph graph. Its nodes run through job."""
-        graph = StateGraph(State)
-        for name, node in self.nodes.items():
-            graph.add_node(name, self._work(name, node, job))
-        for edge in routes(self.edges):
-            here = START if edge["from"] == FIRST else edge["from"]
-            if edge["when"] is None and edge["max_visits"] is None:
-                graph.add_edge(here, END if edge["to"] == LAST else edge["to"])
-            else:
-                targets = {t: END if t == LAST else t for t in (edge["to"], edge["otherwise"]) if t}
-                graph.add_conditional_edges(here, self._router(edge), targets)
-        return graph.compile()
-
     def mermaid(self) -> str:
-        """The graph as a Mermaid diagram."""
-        return self.graph().get_graph().draw_mermaid()
+        """The workflow as a Mermaid flowchart."""
+        from .mermaid import mermaid
 
-    def names(self, state: State) -> Names:
-        """The names that an expression can read in this state: inputs, visits and node outputs."""
-        visits = {**dict.fromkeys(self.nodes, 0), **(state.get("visits") or {})}
-        return {"inputs": state.get("inputs") or {}, "visits": visits, **(state.get("outputs") or {})}
-
-    def _router(self, edge: Edge) -> Callable[[State], str]:
-        """The function that picks the next node after an edge that can choose."""
-
-        def route(state: State) -> str:
-            return next_node(edge, self.names(state))
-
-        route.__name__ = "choose" if edge["when"] is None else condition(edge)
-        return route
-
-    def _work(self, name: str, node: Spec, job: "Job | None") -> Callable[[State], State]:
-        """The function that runs one node in the graph."""
-
-        def work(state: State) -> State:
-            return job.node(self, name, node, state)
-
-        return work
+        return mermaid(self)
 
 
-class Job(SurveyRunner):
-    """A run through LangGraph, which can also hold agents and tools of other servers."""
+class Group(Workflow):
+    """The nodes of a group node: a workflow written inside another, that sees only what its with gives it."""
+
+    word = "group"
+    keys = group_keys
+
+    def __init__(self, owner: Workflow, name: str) -> None:
+        body = owner.nodes[name][NodeKind.GROUP]
+        given = owner.nodes[name].get("with") or {}
+        spec = (
+            {"inputs": {key: {"type": ValueType.ANY} for key in given}, **body}
+            if isinstance(body, dict)
+            else {}
+        )
+        super().__init__({**spec, "name": f"{owner.name}.{name}"}, owner.book, owner.above, owner.memo)
+        self.spec, self.label = spec, name
+
+    def _head_problems(self) -> list[str]:
+        bad = [
+            f"unknown key {key!r}; a group has {', '.join(sorted(self.keys))}"
+            for key in sorted(set(self.spec) - self.keys)
+        ]
+        limit = self.spec.get("max_seconds")
+        if limit is not None and not (is_number(limit) and 0 < limit <= 86400):
+            bad.append("max_seconds must be a number from 0 to 86400")
+        return bad
+
+    def _input_problems(self) -> list[str]:
+        return (
+            []
+            if "inputs" not in self.spec or all(r.get("type") == ValueType.ANY for r in self.inputs.values())
+            else super()._input_problems()
+        )
+
+
+class Job(Run):
+    """A run through LangGraph, which can also hold agents, tools of other servers and survey scans."""
 
     def __init__(
         self,
@@ -802,8 +874,9 @@ class Job(SurveyRunner):
         remember: Remember | None = None,
         run_id: str = "",
     ) -> None:
-        super().__init__(scope, max_seconds)
+        super().__init__(scope, max_seconds, (Survey(),))
         self.on_event, self.model, self.remember, self.run_id = on_event, model, remember, run_id
+        self.ordered: dict[tuple, Any] = {}
 
     def report(self, entry: TraceEntry) -> None:
         """Write a trace entry to the event log and send it to on_event."""
@@ -811,43 +884,11 @@ class Job(SurveyRunner):
         if self.on_event:
             self.on_event(entry)
 
-    def ports(self, owner: "Workflow", node: Spec) -> tuple[Rules, Rules]:
-        """The rules of what a node takes and gives."""
-        return owner.ports(node)
-
-    def call(self, owner: "Workflow", name: str, node: Spec, args: Names) -> Names:
+    def call(self, node: Node, args: Names) -> Names:
         """Run one node. A tool node calls its connected server."""
-        if NodeKind.TOOL in node:
-            return self.scope.use(node[NodeKind.TOOL], args, self.left())
-        return super().call(owner, name, node, args)
-
-    def nested(self, owner: "Workflow", name: str, node: Spec, args: Names) -> Names:
-        """Run the agent or workflow of a node."""
-        child = owner.agent_of(node) if NodeKind.AGENT in node else owner.child(node[NodeKind.WORKFLOW])
-        return self.inside(name, child, args)
-
-    def node(self, workflow: "Workflow", name: str, node: Spec, state: State) -> State:
-        """Run one node and give the change to the state: its outputs and its visit count."""
-        got, visit = self.run_node(workflow, name, node, workflow.names(state))
-        return {"outputs": {name: got}, "visits": {name: visit}}
-
-    def spec_of(self, one: Entry) -> Spec:
-        """The spec of an entry."""
-        return one.spec
-
-    def enter(self, one: Entry, inputs: Names) -> Names:
-        """Run an entry. An agent talks with its model, and a workflow walks its graph."""
-        if isinstance(one, Agent):
-            return self.within(one.spec, lambda: converse(self, one, inputs))
-        return super().enter(one, inputs)
-
-    def walk(self, workflow: "Workflow", inputs: Names) -> Names:
-        """Run the graph of a workflow and give its outputs."""
-        state = workflow.graph(self).invoke(
-            {"inputs": inputs, "outputs": {}, "visits": {}}, {"recursion_limit": step_limit(workflow.spec)}
-        )
-        names = workflow.names(state)
-        return {name: fill(value, names) for name, value in workflow.outputs.items()}
+        if node.kind is NodeKind.TOOL:
+            return self.scope.use(node.target, args, self.left())
+        return super().call(node, args)
 
 
 def why_not(one: Entry, scope: Any, model: Any = None, inputs: Names | None = None) -> str:
@@ -885,8 +926,7 @@ def run(
         raise ScopeError(problem)
     run_id = run_id or uuid.uuid4().hex[:12]
     scope = scope_for_workflow(scope, workflow)
-    limit = float(max_seconds or workflow.spec.get("max_seconds") or 600)
-    job = Job(scope, limit, on_event, model, remember, run_id)
+    job = Job(scope, float(max_seconds or workflow.max_seconds or 600), on_event, model, remember, run_id)
     with event_log.during(run_id=run_id) as used:
         record = run_record(job, workflow, inputs, workflow.outside(), run_id, hash=workflow.hash())
         event_log.write(Event.RUN, **{key: record[key] for key in logged}, address=scope.address, **used)

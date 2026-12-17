@@ -114,12 +114,10 @@ class Author:
         *,
         draft_only: bool = False,
     ) -> None:
-        """Raises ValueError when turns is less than 1."""
         if turns < 1:
             raise ValueError("turns must be at least 1")
         self.model, self.server, self.turns, self.draft_only = model, server, turns, draft_only
-        self.reply_limit = reply_limit
-        self.refusals = refusals
+        self.reply_limit, self.refusals = reply_limit, refusals
 
     def show(self, line: str) -> None:
         """Print one line of progress. Override it to send progress elsewhere."""
@@ -135,40 +133,20 @@ class Author:
             facts.update(used, tool_calls=len(done["calls"]), report=done["report"])
             return {**done, "usage": used}
 
-    def first_messages(self, task: str) -> list[Message]:
-        """The rules and the task, which start the conversation."""
-        prompt = rules + (draft_rules if self.draft_only else "")
-        return [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": task + in_metres(task)},
-        ]
-
-    async def offered_tools(self, client: Client) -> list[dict[str, Any]]:
-        """The server's tools as the model sees them. With draft_only, only the draft tools."""
-        as_text = getattr(self.model, "native", False)
-        tools = [tool_schema(tool, as_text) for tool in await client.list_tools()]
-        if self.draft_only:
-            tools = [tool for tool in tools if tool["function"]["name"] in draft_tools]
-        return tools
-
-    async def answer(
-        self, client: Client, turn: int, asked: list[Call], messages: list[Message], calls: list[ToolCall]
-    ) -> None:
-        """Make the calls the model asked for, and add each reply to the conversation."""
-        for call in asked:
-            done = await self.do(client, turn, call)
-            calls.append(done)
-            said = done["reply"][: self.reply_limit]
-            messages.append({"role": "tool", "tool": call["name"], "id": call["id"], "content": said})
-
     async def talk(self, task: str) -> Conversation:
         """Run the conversation until the model answers without a tool call, refuses too often or runs out of turns."""
         name, started = self.model.settings.model, time.time()
-        messages = self.first_messages(task)
+        messages: list[Message] = [
+            {"role": "system", "content": rules + (draft_rules if self.draft_only else "")},
+            {"role": "user", "content": task + in_metres(task)},
+        ]
         calls: list[ToolCall] = []
         refused, report, stopped = 0, "", "step limit"
         async with Client(self.server) as client:
-            tools = await self.offered_tools(client)
+            as_text = getattr(self.model, "native", False)
+            tools = [tool_schema(tool, as_text) for tool in await client.list_tools()]
+            if self.draft_only:
+                tools = [tool for tool in tools if tool["function"]["name"] in draft_tools]
             for turn in range(1, self.turns + 1):
                 try:
                     text, asked = await asyncio.to_thread(
@@ -196,14 +174,17 @@ class Author:
                 if not asked:
                     stopped = "answered"
                     break
-                await self.answer(client, turn, asked, messages, calls)
+                for call in asked:
+                    done = await self.do(client, turn, call)
+                    calls.append(done)
+                    said = done["reply"][: self.reply_limit]
+                    messages.append({"role": "tool", "tool": call["name"], "id": call["id"], "content": said})
         if stopped == "step limit":
             self.show(f"step limit: the model was still calling tools after {self.turns} turns")
-        seconds = round(time.time() - started, 1)
         return {
             "model": name,
             "task": task,
-            "seconds": seconds,
+            "seconds": round(time.time() - started, 1),
             "calls": calls,
             "report": report,
             "stopped": stopped,

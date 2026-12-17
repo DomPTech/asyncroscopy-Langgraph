@@ -43,7 +43,9 @@ def test_the_manual_examples_load_and_run(library, scope):
 
 
 def test_the_manual_fits_a_small_context():
-    assert len(authoring.manual.read_text(encoding="utf-8")) < 11000
+    assert (
+        len(authoring.manual.read_text(encoding="utf-8")) < 12000
+    )  # the parts after the marker load on request
     core = authoring.view(None, "write_a_workflow")["guide"]
     assert len(core) < 6500 and "## Complete example" in core and "## Agents" not in core
     assert "part loop" in core and authoring.view(None, "write_a_workflow", "guide")["guide"] == core
@@ -180,7 +182,7 @@ def test_view_goes_from_short_to_one_part(library, sweep, scope):
     assert whole["nodes"] == sweep["nodes"] and "graph" not in whole
     assert authoring.view(library, "contrast_sweep", "focus")["node"] == sweep["nodes"]["focus"]
     assert authoring.view(library, "contrast_sweep", "spec")["spec"]["nodes"] == sweep["nodes"]
-    assert "graph TD" in authoring.view(library, "contrast_sweep", "mermaid")["mermaid"]
+    assert authoring.view(library, "contrast_sweep", "mermaid")["mermaid"].startswith("flowchart LR")
     assert authoring.view(library, "contrast_sweep", "runs")["runs"][0]["status"] == "done"
     assert authoring.view(library, "contrast_sweep", "versions")["versions"][0]["version"] == 1
     assert "Did you mean contrast_sweep" in authoring.view(library, "focus_swep")["problems"][0]

@@ -34,10 +34,8 @@ class Skills:
 
     def __init__(self, settings: SkillSettings) -> None:
         """Name the skills server. It connects when first used."""
-        self.settings, self.connected = settings, None
-        self.synced = False
-        self.failed_at = -self.pause
-        self.lock = threading.Lock()
+        self.settings, self.connected, self.synced = settings, None, False
+        self.failed_at, self.lock = -self.pause, threading.Lock()
 
     @property
     def link(self) -> Link:
@@ -62,9 +60,8 @@ class Skills:
 
     def connect(self) -> Link:
         """A new connection. It is made on a side thread, because a Link that fails waits up to 10 s to close."""
-        if self.settings.url:
-            target: Any = self.settings.url
-        else:
+        target: Any = self.settings.url
+        if not target:
             from agent_skills.server import make_server  # noqa: I001  the skills package stays free of workflow_server
 
             target = make_server(skill_folder(self.settings.folder))
@@ -124,11 +121,8 @@ class Skills:
 
     def line(self, outcome: dict[str, Any]) -> tuple[str, str]:
         """The status and the detail of one run: the answer when there is one, else the error."""
-        detail = (
-            json.dumps(outcome["answer"], ensure_ascii=False)
-            if "answer" in outcome
-            else outcome.get("error", "")
-        )
+        answer = "answer" in outcome
+        detail = json.dumps(outcome["answer"], ensure_ascii=False) if answer else outcome.get("error", "")
         return str(outcome.get("status", "")), str(detail)[:500]
 
     def record(self, name: str, where: str, outcome: dict[str, Any]) -> None:

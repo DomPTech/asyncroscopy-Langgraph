@@ -68,18 +68,14 @@ def prove(task: Task, drafts: Drafts, name: str, judge: Judge) -> Outcome:
 def ship(task: Task, drafts: Drafts, name: str, outcome: Outcome) -> bool:
     """Write the proof of a shipped workflow into proofs.json, so each new library admits it. Only a proven workflow whose
     every member is as it is in the repository can be shipped."""
-    specs = shipped_specs()
-    members = list(drafts.workflow(name).tree())
-    if not outcome.verdict.proven or any(
-        specs.get(one.name, (None,))[0] != one.spec for one in members if drafts.latest(one.name)
-    ):
+    specs, workflow = shipped_specs(), drafts.workflow(name)
+    changed = [
+        specs.get(one.name, (None,))[0] != one.spec for one in workflow.tree() if drafts.latest(one.name)
+    ]
+    if not outcome.verdict.proven or any(changed):
         return False
     proofs = json.loads(shipped_proofs.read_text(encoding="utf-8")) if shipped_proofs.exists() else {}
-    proofs[str(task)] = {
-        "workflow": name,
-        "hash": drafts.workflow(name).hash(),
-        "verdict": asdict(outcome.verdict),
-    }
+    proofs[str(task)] = {"workflow": name, "hash": workflow.hash(), "verdict": asdict(outcome.verdict)}
     shipped_proofs.write_text(
         json.dumps(proofs, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
     )

@@ -5,21 +5,10 @@ from dataclasses import dataclass
 from typing import Any
 
 SCALE = {
-    "nm": 1e-9,
-    "nanometre": 1e-9,
-    "nanometer": 1e-9,
-    "um": 1e-6,
-    "µm": 1e-6,
-    "μm": 1e-6,
-    "micron": 1e-6,
-    "micrometre": 1e-6,
-    "micrometer": 1e-6,
-    "mm": 1e-3,
-    "millimetre": 1e-3,
-    "millimeter": 1e-3,
-    "m": 1.0,
-    "metre": 1.0,
-    "meter": 1.0,
+    **dict.fromkeys(("nm", "nanometre", "nanometer"), 1e-9),
+    **dict.fromkeys(("um", "µm", "μm", "micron", "micrometre", "micrometer"), 1e-6),
+    **dict.fromkeys(("mm", "millimetre", "millimeter"), 1e-3),
+    **dict.fromkeys(("m", "metre", "meter"), 1.0),
 }
 UNIT = re.compile(
     r"\s*(nm|nanomet(?:re|er)s?|um|µm|μm|microns?|micromet(?:re|er)s?|mm|millimet(?:re|er)s?|m|met(?:re|er)s?)\b",
@@ -27,9 +16,8 @@ UNIT = re.compile(
 )
 NUMBER = re.compile(r"(?:(?<![\w.])[-+−])?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 JOIN = re.compile(r"\s*(?:by|x|×|to|up to|-|–|and|,)\s*", re.I)
-SIZES = ("smallest_m", "largest_m")
 BOX = ("width_m", "height_m", "x_m", "y_m")
-KNOWN = SIZES + BOX
+KNOWN = ("smallest_m", "largest_m", *BOX)
 
 
 @dataclass
@@ -61,14 +49,11 @@ def lengths(text: str) -> list[Length]:
     found = []
     for number in NUMBER.finditer(text):
         unit = UNIT.match(text, number.end())
-        found.append(
-            Length(
-                float(number.group().replace("−", "-")),
-                scale(unit.group(1)) if unit else None,
-                number.start(),
-                unit.end() if unit else number.end(),
-            )
-        )
+        value = float(number.group().replace("−", "-"))
+        if unit:
+            found.append(Length(value, scale(unit.group(1)), number.start(), unit.end()))
+        else:
+            found.append(Length(value, None, number.start(), number.end()))
     share_units(text, found)
     label_by_words(text, found)
     label_points(text, found)
