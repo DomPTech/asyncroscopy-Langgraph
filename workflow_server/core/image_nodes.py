@@ -8,25 +8,7 @@ from skimage import filters, measure, segmentation
 
 from .particle_survey import align_survey
 from .roles import number, text, whole
-from .scope import DirectScope
 from .steps import image, items, pixels, step
-
-
-class ImagingScope(DirectScope):
-    """A saved STEM field must not leave the instrument in STEM before a TEM exposure."""
-
-    def _get(self, role):
-        if role != "optics.fov" or self.tem_intensity is not None:
-            return super()._get(role)
-        try:
-            return super()._get(role)
-        finally:
-            self.finish()
-
-    def _do(self, role, a):
-        if role in ("acquire.image", "optics.magnification", "optics.intensity"):
-            self.finish()
-        return super()._do(role, a)
 
 
 @step(

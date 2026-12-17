@@ -120,6 +120,7 @@ class Factory:
                     f"{json.dumps(state.get('problems') or state.get('development'), indent=1)[:2000]}"
                 )
             text += f"\nSave the improved workflow as {name}."
+        self.set_up(state["task"])
         began = time.time()
         talk = asyncio.run(make_author(self.options).write(text))
         entry = {
@@ -132,6 +133,13 @@ class Factory:
         }
         self.log.event(state["task"], "author", prompt=text, **entry)
         return {"attempt": attempt, "name": name, "history": [*state["history"], entry]}
+
+    def set_up(self, task: Task) -> None:
+        """Put the twin in the scorer's start for the first development seed, so the model tries its draft on the task itself."""
+        code = "import sys; from mlm3 import skills; skills.prepare(skills.connect(int(sys.argv[1])), sys.argv[2], int(sys.argv[3]))"
+        done = self.challenge("-c", code, str(self.options.port), str(task), str(self.development_seeds.start))
+        if done.returncode:
+            raise RuntimeError(f"the scorer could not set up the twin: {done.stderr[-600:]}")
 
     def best(self, history: list[dict[str, Any]]) -> dict[str, Any] | None:
         """The candidate that came nearest on the development seeds; of two that are as good, the later one."""
@@ -207,8 +215,7 @@ class Factory:
         return cases
 
     def score(self, folder: Path, task: Task, seeds: range) -> subprocess.CompletedProcess:
-        command = [
-            self.options.scorer_python,
+        return self.challenge(
             "-m",
             "mlm3.skills",
             str(folder.resolve()),
@@ -220,9 +227,12 @@ class Factory:
             str(self.options.port),
             "--tasks",
             str(task),
-        ]
+        )
+
+    def challenge(self, *arguments: str) -> subprocess.CompletedProcess:
+        """Run Python in the challenge repository, with the AutoScript client that the twin expects."""
         return subprocess.run(
-            command,
+            [self.options.scorer_python, *arguments],
             cwd=self.options.challenges,
             capture_output=True,
             text=True,

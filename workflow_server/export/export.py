@@ -160,7 +160,7 @@ def scope_name(specs: dict[str, dict], design: bool) -> str:
     if not design and not any(step.work.__module__.endswith(".image_nodes") for step in used):
         return "ParticleScope"
     survey = any(survey_ports("act", node.get("act"), node.get("with") or {}) for node in nodes)
-    return "SurveyScope" if survey else "ImagingScope"
+    return "SurveyScope" if survey else "DirectScope"
 
 
 def run_function(boundary: TaskBoundary, scope: str, paired: bool) -> str:

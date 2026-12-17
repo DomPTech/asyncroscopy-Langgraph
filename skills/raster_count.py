@@ -7,7 +7,7 @@ workflow_server/expressions.py: d2ea8042814e67421f36abe182d10ade287ab349578d32bb
 workflow_server/steps.py: a3af189fae83bf329c20161c751bb1c267531480ab549a87c29a8c3b349ca05f
 workflow_server/scope.py: b754124447af53a8f640203b3f21b229812c712129fbe5d70b1684c4a8b4d70b
 workflow_server/runtime.py: 76c00a19830c21b7527daa21bd11244a6caff45f0a0f435afee15c3040af6fec
-workflow_server/challenge.py: 6fdce788d0c0ea95690b167892b773bf971e43d67c054a12de556e63d1a5e620
+workflow_server/challenge.py: f1ddbd050410d108352d76a302dc8a34406da2b1f00112f0e93833636bdb5403
 """
 
 
@@ -1537,7 +1537,7 @@ def raster_count_result(outputs: dict[str, Any]) -> dict[str, Any]:
 
 
 FLOW = wf_raster_count
-SKILL = {'name': 'raster_count', 'task': 'raster_count', 'instrument': 'TEM', 'description': 'Tile a region with STEM scans, place the tiles by matching, and count each particle once.', 'parameters': {'region_nm': '[x0, y0, x1, y1] in stage coordinates, nm'}, 'workflow': 'raster_count', 'workflow_hash': '9d57bdb058eaa122333a40ee65701fdfc777de511ee89f7d2a82fd8d9bc6654d'}
+SKILL = {'name': 'raster_count', 'task': 'raster_count', 'instrument': 'TEM', 'description': 'Count the particles in a region, each once, in one STEM scan that covers it.', 'parameters': {'region_nm': '[x0, y0, x1, y1] in stage coordinates, nm'}, 'workflow': 'raster_count', 'workflow_hash': '9d57bdb058eaa122333a40ee65701fdfc777de511ee89f7d2a82fd8d9bc6654d'}
 
 
 def run(microscope: Any, **params: Any) -> dict[str, Any]:

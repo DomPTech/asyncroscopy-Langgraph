@@ -2,6 +2,14 @@
 
 All runs used simulators. No real microscope was used.
 
+## 17 December, evening: find_particles written by the factory
+
+Gemma 4 31B (Ollama, local) wrote find_particles in `benchmarks/factory.py --from-scratch --only-roles-and-steps`. Its first draft passed development seeds 1 to 5 and holdout seeds 101 to 105, with F1 from 0.68 to 0.95 on the holdout. It used 6 LLM calls and 57 s of model time. The log is in `benchmarks/logs/factory/20261217-165912`.
+
+It replaces the find_particles of pull request #9. That version passed 7 of 10 on seeds 100 to 109. On seeds 103, 105 and 107, which have about 35 particles each, it reported about 260.
+
+The organisers' newest scorer (MLM3_Challenges `e87da64`) ran the five files in `skills/` on a fresh twin on seeds 100 to 104. All 25 runs passed, and the score was 0.953. On seeds 200 to 209, find_particles passed 10 of 10 with F1 from 0.75 to 0.98. The local EDMORE is older than 17 December, so it ignores the scorer's switch for exact stage moves.
+
 ## 17 December: four skills written by the factory
 
 Gemma 4 31B wrote tem_autofocus, eucentric_height, center_c2_aperture and raster_count in `benchmarks/factory.py` with every workflow from a person hidden (`--from-scratch --only-roles-and-steps`). It worked from the step-by-step requests in `benchmarks/requests_tasks.json`. Each workflow passed development seeds 1 to 5 and holdout seeds 101 to 105 with no edits. The organisers' scorer on seeds 100 to 104 gave tem_autofocus 0.960, eucentric_height 0.948, center_c2_aperture 0.954 and raster_count 0.924. The C2 workflow measures how far the lit disc moves on each side of crossover, with the new step `disc_centre`. This is the method of Darel-Pates' skill. The run logs are on branch feat/c2-disc-walk under `submission/`. The workflows that people wrote keep their methods under new names: `tem_autofocus_two_axes`, `eucentric_height_two_stage`, `center_c2_by_diffraction` and `raster_count_tiled`.
@@ -18,7 +26,7 @@ find_particles now uses Aidan Swanger's workflow from pycroscopy/asyncroscopy-La
 | find_particles | 5 of 5 | 16 to 25 s | F1 0.79 to 0.95 |
 | raster_count | 5 of 5 | 15 to 29 s | count error 0.4 to 7.8 % |
 
-A model writing these workflows from an empty library passed none of 100 trials. See FACTORY.md.
+A model writing these workflows from an empty library passed none of 100 trials. See Blank-library trials below.
 
 ## Exported skill files on the EDMORE twin
 
@@ -264,3 +272,45 @@ The notebooks found one more fault: a misspelt role hid every other problem in t
 - With the asyncroscopy digital twin: 8 roles work. It has no camera image, beam tilt, beam shift, intensity, magnification or aperture role, so the TEM skills do not run there.
 - With EDMORE's MCP server: no scan or spectrum role, because it returns only pictures and not raw counts.
 - Angstrom's own role and parser code accepted the server's real replies. The server was not tried inside the running app.
+
+## Blank-library trials
+
+Without the method in the request, a model wrote none of the five from an empty library. We tested that with gpt-4.1-mini, 10 trials per task, with no workflows, no hints and no help:
+
+| Task | Before the draft checks | After the draft checks | After, with 6 rounds |
+|---|---|---|---|
+| tem_autofocus | 0 of 10 | 0 of 10, 294 LLM calls, 131 s a trial | 0 of 3, 208 calls, 330 s |
+| eucentric_height | 0 of 10 | 0 of 10, 351 calls, 119 s | 0 of 3, 180 calls, 285 s |
+| center_c2_aperture | 0 of 10 | 0 of 10, 188 calls, 88 s | 0 of 3, 191 calls, 261 s |
+| find_particles | 0 of 10 | 0 of 10, 235 calls, 211 s | not run |
+| raster_count | 0 of 10 | 0 of 10, 370 calls, 166 s | not run |
+
+Each trial before and after the checks had two rounds: a draft and one repair. Tokens, scorer time and the reason for every failed seed are in the logs. The run "before" ended on mixed code, because its exported skills read source files that changed during the run. "After" ran from a frozen copy of commit 9551165, and "6 rounds" from c0f526d.
+
+### The same trials on commit 84b1629
+
+The same loop ran on commit 84b1629, with gpt-4.1-mini, 3 trials per task and up to 4 drafts per trial. The log is `benchmarks/logs/blank_final_84b1629.jsonl`.
+
+| Task | Trials | Proven | Iterations | LLM calls | Tokens in / out | Twin time, all trials | Wall time per trial |
+|---|---|---|---|---|---|---|---|
+| tem_autofocus | 3 | 0 | 12 | 148 | 1210k / 52k | 54 s | 360 s |
+| eucentric_height | 3 | 0 | 12 | 129 | 732k / 25k | 85 s | 256 s |
+| center_c2_aperture | 3 | 0 | 12 | 184 | 1978k / 81k | 36 s | 541 s |
+| find_particles | 3 | 0 | 12 | 91 | 417k / 10k | 567 s | 281 s |
+| raster_count | 3 | 0 | 12 | 161 | 1166k / 32k | 724 s | 500 s |
+
+Every one of the 60 drafts was saved. 41 failed on the twin with an error, and 19 ran but missed the limit.
+
+### The factory with the library that people wrote
+
+The challenge lets the factory use what it already has. With `--library`, each trial starts from the shipped workflows. The model gets the same plain request and no other help. This ran on commit d61a631 with gpt-4.1-mini, 3 trials per task and up to 4 drafts per trial, each task on a fresh twin. The log is `benchmarks/logs/library_d61a631.jsonl`.
+
+| Task | Trials | Proven | Iterations | LLM calls | Tokens in / out | Twin time, all trials | Wall time per trial |
+|---|---|---|---|---|---|---|---|
+| tem_autofocus | 3 | 3 | 3 | 16 | 68k / 4k | 262 s | 117 s |
+| eucentric_height | 3 | 3 | 3 | 20 | 99k / 2k | 152 s | 72 s |
+| center_c2_aperture | 3 | 3 | 3 | 15 | 57k / 1k | 210 s | 83 s |
+| find_particles | 3 | 1 | 10 | 73 | 286k / 15k | 339 s | 223 s |
+| raster_count | 3 | 3 | 3 | 14 | 48k / 2k | 214 s | 87 s |
+
+13 of 15 trials proved. Every proven trial but one passed on its first draft. The model wrapped a library workflow, or built its own graph around library parts: one autofocus draft wired `measure_defocus` and `optics.focus` itself and ended 0.4 nm from focus. Two general fixes came from a first run, which proved 3 of 5. A draft that passes an input on to a library workflow now takes that workflow's default for it (b94159e). A "no output yet" error keeps its own words (5f8ef11). The two find_particles misses were the model's own choices: an input the scorer never gives, and a search square too wide for the scan size.

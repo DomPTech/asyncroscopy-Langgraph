@@ -1,77 +1,28 @@
 {
  "name": "find_particles",
- "description": "Background-flattened robust threshold, erosion-seeded watershed split, calibrated region measurement of particles in HAADF STEM.",
+ "description": "Finds all particles within 3 micrometres of the present stage position whose equivalent diameter and aspect ratio lie in given ranges.",
  "inputs": {
   "smallest_m": {
    "type": "number",
    "unit": "m",
-   "doc": "smallest diameter; the diameter of a sphere of the same volume",
-   "min": 1e-10,
-   "max": 0.0001
+   "doc": "Smallest diameter of interest"
   },
   "largest_m": {
    "type": "number",
    "unit": "m",
-   "doc": "largest diameter; the diameter of a sphere of the same volume",
-   "min": 1e-10,
-   "max": 0.0001
+   "doc": "Largest diameter of interest"
   },
   "aspect_low": {
    "type": "number",
-   "unit": "",
-   "doc": "smallest length over width",
-   "default": 1.0,
-   "min": 1,
-   "max": 1000
+   "doc": "Lower bound of aspect ratio (long axis over short axis)"
   },
   "aspect_high": {
    "type": "number",
-   "unit": "",
-   "doc": "largest length over width",
-   "default": 1000.0,
-   "min": 1,
-   "max": 1000
-  },
-  "half_m": {
-   "type": "number",
-   "unit": "m",
-   "doc": "half the width of the square to search",
-   "default": 3e-06,
-   "min": 1e-09,
-   "max": 0.0005
-  },
-  "size": {
-   "type": "integer",
-   "unit": "px",
-   "doc": "scan width and height",
-   "default": 2048,
-   "min": 256,
-   "max": 4096
-  },
-  "dwell_s": {
-   "type": "number",
-   "unit": "s",
-   "doc": "time per scan point",
-   "default": 2e-06,
-   "min": 5e-08,
-   "max": 0.001
-  },
-  "detector": {
-   "type": "string",
-   "unit": "",
-   "doc": "scan detector, empty for the usual one",
-   "default": ""
+   "doc": "Upper bound of aspect ratio (long axis over short axis)"
   }
  },
  "nodes": {
-  "fine": {
-   "step": "check",
-   "with": {
-    "ok": "{(2 * inputs.half_m + 3 * inputs.largest_m) / inputs.size <= inputs.smallest_m / 2.5}",
-    "message": "one pixel would be too large for the smallest particles; use a larger size or a smaller half_m"
-   }
-  },
-  "lit": {
+  "unblank": {
    "act": "beam.blank",
    "with": {
     "blanked": false
@@ -80,158 +31,51 @@
   "here": {
    "read": "stage.move"
   },
+  "set_intensity": {
+   "act": "optics.intensity",
+   "with": {
+    "intensity": 0.6
+   }
+  },
+  "cam": {
+   "act": "acquire.image",
+   "with": {
+    "size": 1024,
+    "exposure_s": 0.8
+   }
+  },
   "scan": {
    "act": "acquire.scan",
    "with": {
-    "size": "{inputs.size}",
-    "dwell_s": "{inputs.dwell_s}",
-    "fov_m": "{2 * inputs.half_m + 3 * inputs.largest_m}",
-    "detector": "{inputs.detector}",
-    "survey_mode": "TEM_STEM"
+    "size": 2048,
+    "dwell_s": 2e-06,
+    "fov_m": "{6e-6 + 3 * inputs.largest_m}"
    }
   },
-  "register": {
-   "step": "movement_factor",
+  "reg": {
+   "step": "register_images",
    "with": {
-    "before": null,
-    "after": {
-     "image": "{scan.image}",
-     "pixel_m": "{scan.pixel_m}",
-     "stage_m": [
-      "{here.x_m}",
-      "{here.y_m}"
-     ],
-     "metadata": "{scan.metadata}",
-     "z_m": "{here.z_m}",
-     "tilt_rad": [
-      "{here.a_rad}",
-      "{here.b_rad}"
-     ],
-     "survey": "{scan.survey}"
-    },
-    "turn": [
-     [
-      1.0,
-      0.0
-     ],
-     [
-      0.0,
-      1.0
-     ]
-    ]
-   }
-  },
-  "smooth": {
-   "step": "filter_image",
-   "with": {
-    "image": "{scan.image}",
-    "operation": "gaussian",
-    "scale": "{max(0.5, 0.15*inputs.smallest_m/scan.pixel_m)}"
-   }
-  },
-  "bg_open": {
-   "step": "filter_image",
-   "with": {
-    "image": "{smooth.image}",
-    "operation": "opening",
-    "scale": "{max(3, 1.5*inputs.largest_m/scan.pixel_m)}"
-   }
-  },
-  "bg": {
-   "step": "filter_image",
-   "with": {
-    "image": "{bg_open.image}",
-    "operation": "gaussian",
-    "scale": "{max(1, 0.5*inputs.largest_m/scan.pixel_m)}"
-   }
-  },
-  "flat": {
-   "step": "image_math",
-   "with": {
-    "a": "{smooth.image}",
-    "b": "{bg.image}",
-    "operation": "subtract"
-   }
-  },
-  "med": {
-   "step": "image_stat",
-   "with": {
-    "image": "{flat.image}",
-    "percentile": 50,
-    "stat": "percentile"
-   }
-  },
-  "spread": {
-   "step": "image_stat",
-   "with": {
-    "image": "{flat.image}",
-    "stat": "mad"
-   }
-  },
-  "level": {
-   "step": "calculate",
-   "with": {
-    "value": "{med.value + 4*spread.value}"
-   }
-  },
-  "mask": {
-   "step": "threshold",
-   "with": {
-    "image": "{flat.image}",
-    "level": "{level.value}",
-    "side": "above"
-   }
-  },
-  "core": {
-   "step": "filter_image",
-   "with": {
-    "image": "{mask.mask}",
-    "operation": "minimum",
-    "scale": "{max(2, 0.5*inputs.smallest_m/scan.pixel_m)}"
-   }
-  },
-  "markers": {
-   "step": "components",
-   "with": {
-    "connectivity": 1,
-    "mask": "{core.image}"
-   }
-  },
-  "split": {
-   "step": "watershed",
-   "with": {
-    "image": "{flat.image}",
-    "markers": "{markers.labels}",
-    "mask": "{mask.mask}",
-    "peaks": true
+    "camera": "{cam.image}",
+    "camera_pixel_m": "{cam.pixel_m}",
+    "scan": "{scan.image}",
+    "scan_pixel_m": "{scan.pixel_m}"
    }
   },
   "measure": {
-   "step": "region_properties",
+   "step": "size_particles",
    "with": {
-    "labels": "{split.labels}",
-    "min_area": "{max(1, int(0.25*3.14159*(inputs.smallest_m/scan.pixel_m/2)**2))}",
-    "pixel_m": "{scan.pixel_m}"
-   }
-  },
-  "diameters": {
-   "step": "particle_diameters",
-   "with": {
-    "found": "{measure.found}",
+    "image": "{scan.image}",
     "pixel_m": "{scan.pixel_m}",
-    "least_aspect": "{inputs.aspect_low}"
+    "smallest_m": "{inputs.smallest_m}",
+    "largest_m": "{inputs.largest_m}",
+    "least_aspect": "{max(1, inputs.aspect_low)}"
    }
   },
   "place": {
    "step": "to_stage",
    "with": {
-    "tiles": [
-     "{diameters.found}"
-    ],
-    "centres": [
-     "{register.centre_m}"
-    ],
-    "matrix": "{register.axes}"
+    "tiles": "{[measure.found]}",
+    "centres": "{[[here.x_m + reg.dx_m, here.y_m + reg.dy_m]]}"
    }
   },
   "pick": {
@@ -244,16 +88,12 @@
       "{inputs.aspect_high}"
      ],
      "stage_x_m": [
-      "{register.origin_m[0] - inputs.half_m}",
-      "{register.origin_m[0] + inputs.half_m}"
+      "{here.x_m - 3e-6}",
+      "{here.x_m + 3e-6}"
      ],
      "stage_y_m": [
-      "{register.origin_m[1] - inputs.half_m}",
-      "{register.origin_m[1] + inputs.half_m}"
-     ],
-     "diameter_m": [
-      "{inputs.smallest_m}",
-      "{inputs.largest_m}"
+      "{here.y_m - 3e-6}",
+      "{here.y_m + 3e-6}"
      ]
     }
    }
@@ -262,78 +102,34 @@
  "edges": [
   [
    "start",
-   "fine"
+   "unblank"
   ],
   [
-   "fine",
-   "lit"
-  ],
-  [
-   "lit",
+   "unblank",
    "here"
   ],
   [
    "here",
+   "set_intensity"
+  ],
+  [
+   "set_intensity",
+   "cam"
+  ],
+  [
+   "cam",
    "scan"
   ],
   [
    "scan",
-   "register"
+   "reg"
   ],
   [
-   "register",
-   "smooth"
-  ],
-  [
-   "smooth",
-   "bg_open"
-  ],
-  [
-   "bg_open",
-   "bg"
-  ],
-  [
-   "bg",
-   "flat"
-  ],
-  [
-   "flat",
-   "med"
-  ],
-  [
-   "med",
-   "spread"
-  ],
-  [
-   "spread",
-   "level"
-  ],
-  [
-   "level",
-   "mask"
-  ],
-  [
-   "mask",
-   "core"
-  ],
-  [
-   "core",
-   "markers"
-  ],
-  [
-   "markers",
-   "split"
-  ],
-  [
-   "split",
+   "reg",
    "measure"
   ],
   [
    "measure",
-   "diameters"
-  ],
-  [
-   "diameters",
    "place"
   ],
   [
@@ -350,8 +146,8 @@
   "count": "{pick.count}"
  },
  "restore": [
+  "optics.intensity",
   "optics.fov",
   "beam.blank"
- ],
- "max_seconds": 600
+ ]
 }

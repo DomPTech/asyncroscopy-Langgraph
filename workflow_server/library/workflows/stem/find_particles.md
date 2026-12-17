@@ -1,11 +1,20 @@
 ## When to use
-Use this paired EDMORE survey to locate particles by equivalent diameter and aspect ratio in a 6 µm square. The notebook generates segmentation steps. The survey and coordinate transformation come from the preserved reference.
+To find the particles of a given size and aspect ratio within 3 um of the present stage position, with their stage coordinates. On the EDMORE twin it needs a TEM camera image and a STEM scan in one run.
+
+Gemma 4 31B wired this workflow in the factory (`benchmarks/factory.py --from-scratch --only-roles-and-steps`) from the step-by-step brief in `benchmarks/requests_tasks.json`, with every other workflow hidden from it. Its first candidate passed development seeds 1-5 and holdout seeds 101-105 on the EDMORE twin; nobody edited the graph. The log is in `benchmarks/logs/factory/20261217-165912`.
+
+## How it works
+A camera image and a scan of the same place are not centred alike. The workflow takes a camera image, then one 2048-pixel scan that covers the 6 by 6 um square and a margin of 1.5 times the largest diameter on each side. `register_images` finds where the centre of the scan lies in the camera image. `size_particles` finds and sizes the particles in the scan. `to_stage` gives them stage coordinates from the stage readback, that offset and their place in the scan. `keep` selects the aspect ratio and the square.
 
 ## Settings
-The initial TEM frame anchors a 2048-pixel HAADF image with a margin around the requested area. The workflow reads the stage without moving it. It registers the views and uses the measured scan axes and centre. Claude chose smoothing, background subtraction, a median-based threshold and watershed separation. The server preserves each projected area diameter in `area_diameter_m`. For aspect ratios above 1.5, it estimates the diameter of a sphere with the same volume as a cylindrical rod. It infers width from projected area and aspect ratio, then uses the larger of the measured aspect and the requested lower bound for length. Other regions retain their projected area diameter. The filter uses `diameter_m`.
+- `smallest_m`, `largest_m`: the range of diameters, as the diameter of a sphere of the same volume.
+- `aspect_low`, `aspect_high`: the range of length over width. For rods the lower limit is relaxed to 0.55 of `aspect_low`, because a rod that leans looks shorter than it is.
 
 ## Pitfalls
-Touching particles may merge. The cylinder model estimates volume from a projection. Irregular or touching particles may violate its assumptions. Compare candidate recovery before and after filtering. Do not infer registration accuracy from repeatability alone.
+- It stops with an error when the camera image and the scan do not match well. Check the light and the overlap.
+- Rods of 40 to 120 nm are few and hard to tell from touching particles. F1 is lowest there, 0.68 and 0.76 on two holdout seeds, and the limit is 0.6.
+- The C2 intensity of 0.6 lights the camera image on the twin. Another microscope needs its own value.
+- It assumes that the image axes are the stage axes.
 
 ## Verification
-The exported skill was evaluated on EDMORE development seeds 1, 2 and 3 using the segmentation graph saved by notebook 04. The challenge requires F1 of at least 0.6 per seed. All three passed. In four additional development trials, seeds 5 and 8 passed and seeds 4 and 20 failed with excess detections for the 40–120 nm range. These are development results only. The separate reference detector remains in find_particles_reference.
+`count` says how many particles it found, not how many of them are right. Compare `found` with an image or with the twin's truth.
