@@ -862,9 +862,10 @@ def test_a_scan_of_fixed_size_is_offered_at_that_size_only(reach, monkeypatch):
     assert "region" not in server.state["did"]
 
 
-def two_microscopes():
+def two_microscopes(twin_type="STEM"):
     """An asyncroscopy server as pycroscopy/asyncroscopy#197 makes it: two microscopes, a scan for each and one camera.
-    Tools of one class on two devices get the device in their name, so only the metadata says what each tool is."""
+    Tools of one class on two devices get the device's family and member in their name, so only the metadata says what
+    each tool is."""
     server = FastMCP("asyncroscopy")
     state = {
         "twin/scan": 512,
@@ -873,15 +874,30 @@ def two_microscopes():
         "did": [],
     }
 
-    def offer(device, kind, command, work, name="", used_by=()):
-        meta = {"device": device, "device_class": kind, "command": command, "used_by": list(used_by)}
+    def offer(device, kind, command, work, name="", used_by=(), instrument_type=None):
+        meta = {
+            "device": device,
+            "device_class": kind,
+            "instrument_type": instrument_type,
+            "command": command,
+            "used_by": list(used_by),
+        }
         server.add_tool(
             Tool.from_function(work, name=name or f"{kind}_{command}", meta={"asyncroscopy": meta})
         )
 
-    for device, kind in (("lab/twin/1", "DigitalTwin"), ("lab/spectra/1", "ThermoMicroscope")):
-        offer(device, kind, "set_defocus", lambda value: None)
-        offer(device, kind, "acquire_camera_image", lambda: state["did"].append("photo") or "camera_1.h5")
+    for device, kind, instrument in (
+        ("lab/twin/1", "DigitalTwin", twin_type),
+        ("lab/spectra/1", "ThermoMicroscope", "STEM"),
+    ):
+        offer(device, kind, "set_defocus", lambda value: None, instrument_type=instrument)
+        offer(
+            device,
+            kind,
+            "acquire_camera_image",
+            lambda: state["did"].append("photo") or "camera_1.h5",
+            instrument_type=instrument,
+        )
         offer(
             device,
             kind,
@@ -890,13 +906,21 @@ def two_microscopes():
                 "camera": state["camera"],
                 "scan": {"imsize": state[f"{device.split('/')[1]}/scan"]},
             },
+            instrument_type=instrument,
         )
     for which in ("twin", "spectra"):
 
         def size(value: int, which=which):
             state[f"{which}/scan"] = value
 
-        offer(f"lab/scan/{which}", "SCAN", "set_imsize", size, f"SCAN_{which}_set_imsize", [f"lab/{which}/1"])
+        offer(
+            f"lab/scan/{which}",
+            "SCAN",
+            "set_imsize",
+            size,
+            f"SCAN_scan_{which}_set_imsize",
+            [f"lab/{which}/1"],
+        )
 
     def camera(key):
         def work(value: float):
@@ -924,7 +948,7 @@ def test_tool_metadata_names_the_microscope_and_its_own_scan(reach):
         reach(server)
     scope = reach(server, device="ThermoMicroscope")
     assert scope.device == "lab/spectra/1"
-    assert scope.commands["set_imsize"] == "SCAN_spectra_set_imsize"
+    assert scope.commands["set_imsize"] == "SCAN_scan_spectra_set_imsize"
     assert scope.camera == {
         "set_imsize": "CAMERA_set_imsize",
         "set_exposure_time": "CAMERA_set_exposure_time",
@@ -944,6 +968,121 @@ def test_a_camera_image_is_taken_at_the_size_and_exposure_read_back(reach):
     with pytest.raises(ScopeError, match="nothing was acquired"):
         scope.act("acquire.image", size=128, exposure_s=0.5)
     assert server.state["did"].count("photo") == 1
+
+
+def test_the_one_electron_microscope_is_chosen_without_a_name(reach):
+    scope = reach(two_microscopes(twin_type=None))
+    assert scope.device == "lab/spectra/1" and scope.info()["instrument_type"] == "STEM"
+    assert scope.commands["set_imsize"] == "SCAN_scan_spectra_set_imsize"
+
+
+def test_the_spectra_without_tool_metadata_sets_the_scan_and_camera_by_their_names(reach):
+    """As the live Spectra MCP serves #197's devices: SCAN and CAMERA setters, get_parameters reports both, no _meta."""
+    server = asyncroscopy(devices=("AutoScriptMicroscope",), fixed_size=True)
+    sizes = {"scan": 512, "camera": {"imsize": 1024, "exposure_time": 0.001}}
+
+    @server.tool
+    def SCAN_set_imsize(arg: int) -> None:
+        sizes["scan"] = arg
+
+    @server.tool
+    def CAMERA_set_imsize(arg: int) -> None:
+        sizes["camera"]["imsize"] = arg
+
+    @server.tool
+    def CAMERA_set_exposure_time(arg: float) -> None:
+        sizes["camera"]["exposure_time"] = arg
+
+    @server.tool
+    def AutoScriptMicroscope_get_parameters() -> dict:
+        return {
+            "optical_mode": "Stem",
+            "scan": {"imsize": sizes["scan"], "dwell_time": 1e-6},
+            "camera": sizes["camera"],
+        }
+
+    @server.tool
+    def AutoScriptMicroscope_acquire_camera_image() -> str:
+        return "camera_1.h5"
+
+    scope = reach(server)
+    assert scope.commands["set_imsize"] == "SCAN_set_imsize"
+    assert scope.camera == {
+        "set_imsize": "CAMERA_set_imsize",
+        "set_exposure_time": "CAMERA_set_exposure_time",
+    }
+    assert {"acquire.scan", "acquire.image"} <= scope.available()
+    assert scope.act("acquire.scan", size=64)["image"].shape == (64, 64)
+    assert sizes["scan"] == 64 and sizes["camera"]["imsize"] == 1024
+    assert scope.act("acquire.image", size=64, exposure_s=0.5)["pixel_m"] == pytest.approx(2e-9)
+    assert sizes["camera"] == {"imsize": 64, "exposure_time": 0.5}
+
+
+@pytest.mark.parametrize(
+    "facts, calibration",
+    [
+        (
+            {
+                "dispersion": 5.0,
+                "dispersion_units": "eV/channel",
+                "start_energy": -250.0,
+                "energy_units": "eV",
+            },
+            (5.0, -250.0),
+        ),
+        (
+            {"dispersion": 5.0, "dispersion_units": "eV/channel", "offset": -250.0, "energy_units": "eV"},
+            (5.0, -250.0),
+        ),
+        ({"Dispersion": "5", "OffsetEnergy": "-250"}, (5.0, -250.0)),
+        ({"dispersion": 5.0, "start_energy": -250.0}, None),
+        (
+            {
+                "dispersion": 5.0,
+                "dispersion_units": "keV/channel",
+                "start_energy": -0.25,
+                "energy_units": "keV",
+            },
+            None,
+        ),
+    ],
+)
+def test_a_spectrum_is_calibrated_only_in_the_units_it_states(reach, monkeypatch, facts, calibration):
+    server = asyncroscopy(devices=("AutoScriptMicroscope",))
+    exposure = {"value": 1.0}
+
+    @server.tool
+    def EDS_set_eds_exposure_time(arg: float) -> None:
+        exposure["value"] = arg
+
+    @server.tool
+    def EDS_get_eds_exposure_time() -> float:
+        return exposure["value"]
+
+    @server.tool
+    def AutoScriptMicroscope_acquire_spectrum(detector_name: str) -> str:
+        return "spectrum_1.h5"
+
+    scope = reach(server)
+    spectrum = np.arange(8, dtype="<u4")
+
+    def fetch(data, path, kind):
+        if path.startswith("array/full"):
+            return spectrum.tobytes()
+        node = {
+            "structure_family": "array",
+            "metadata": facts,
+            "structure": {"shape": [8], "data_type": {"endianness": "little", "kind": "u", "itemsize": 4}},
+        }
+        return json.dumps({"data": {"attributes": node}}).encode()
+
+    monkeypatch.setattr(TiledData, "fetch", fetch)
+    if calibration is None:
+        with pytest.raises(ScopeError, match="does not say its energy_dispersion_ev"):
+            scope.act("acquire.spectrum", exposure_s=1.0)
+        return
+    got = scope.act("acquire.spectrum", exposure_s=1.0)
+    assert (got["channel_ev"], got["offset_ev"]) == calibration and np.array_equal(got["counts"], spectrum)
 
 
 def test_the_particle_twin_allows_only_scans_and_field_changes():

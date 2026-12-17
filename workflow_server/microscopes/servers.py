@@ -149,6 +149,10 @@ class Connected(Scope):
         return (self.microscope.settings.bench or self.microscope.settings.name) if self.microscope else ""
 
     @property
+    def address(self) -> str:
+        return self.microscope.address if self.microscope else ""
+
+    @property
     def notes(self) -> str:
         """What the config says an author must know about the microscope."""
         return self.microscope.settings.notes if self.microscope else ""

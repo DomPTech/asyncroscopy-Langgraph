@@ -144,3 +144,32 @@ def test_the_command_log_adds_up_the_day(tmp_path, capsys):
     shown = json.loads(capsys.readouterr().out)
     m = {"calls": 2, "errors": 0, "seconds": 1.0, "tokens_read": 30, "tokens_written": 2}
     assert shown["models"] == {"m": m} and shown["tools"]["run_workflow"]["errors"] == 1
+
+
+def test_a_failed_call_says_its_error_type_wait_and_microscope(library, log):
+    from conftest import BenchScope
+
+    class ApiException(Exception):
+        """Stands in for autoscript_core.common.ApiException, which a hung twin gives after its own wait."""
+
+    class Hung(BenchScope):
+        address = "127.0.0.1:7524"
+
+        def _get(self, role):
+            raise ApiException("TimeoutError: ")
+
+    library.create(
+        {
+            "name": "read_focus",
+            "description": "Read the focus.",
+            "nodes": {"look": {"read": "optics.focus"}},
+            "edges": [["start", "look"], ["look", "end"]],
+            "outputs": {"defocus_m": "{look.defocus_m}"},
+        }
+    )
+    record = run(library.workflow("read_focus"), Hung())
+    assert record["status"] == "failed"
+    assert "read optics.focus failed after 0.0 s on bench at 127.0.0.1:7524: " in record["error"]
+    assert record["error"].endswith(".ApiException: TimeoutError: ")
+    (line,) = log(Event.RUN)
+    assert line["address"] == "127.0.0.1:7524" and line["error"] == record["error"]

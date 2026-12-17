@@ -889,5 +889,5 @@ def run(
     job = Job(scope, limit, on_event, model, remember, run_id)
     with event_log.during(run_id=run_id) as used:
         record = run_record(job, workflow, inputs, workflow.outside(), run_id, hash=workflow.hash())
-        event_log.write(Event.RUN, **{key: record[key] for key in logged}, **used)
+        event_log.write(Event.RUN, **{key: record[key] for key in logged}, address=scope.address, **used)
     return record
