@@ -1,3 +1,4 @@
+import json
 import sys
 from argparse import Namespace
 from pathlib import Path
@@ -63,3 +64,33 @@ def test_the_factory_stops_after_eight_candidates_and_never_sees_the_holdout(tmp
 def test_a_holdout_failure_ends_the_campaign_without_repair(tmp_path: Path) -> None:
     end, factory = run(tmp_path, passes_at=1, holdout_passes=False)
     assert end["status"] == Status.HOLDOUT_FAILED and end["attempt"] == 1 and factory.seen[-1] == ("v1", 101)
+
+
+def test_each_campaign_writes_the_development_log_the_challenge_asks_for(tmp_path: Path) -> None:
+    end, factory = run(tmp_path, passes_at=2)
+    folder = factory.log.folder
+    assert folder.parent == tmp_path / "development_log"
+    stages = [json.loads(line)["stage"] for line in (folder / "events.jsonl").read_text().splitlines()]
+    assert stages[0] == "gather" and stages[-1] == "record" and stages.count("develop") == 2
+    record = json.loads((folder / "tem_autofocus.json").read_text())
+    assert record["status"] == "holdout_passed" and record["totals"]["candidates"] == 2
+    page = (folder / "tem_autofocus.md").read_text()
+    assert "seed 1: failed the check" in page and "passed every seed" in page and "| 0/5 |" in page
+    assert "5/5 holdout" in (folder / "SUMMARY.md").read_text()
+    assert json.loads((folder / "run.json").read_text())["attempts"] == Factory.attempts
+
+
+def test_the_log_says_why_an_attempt_failed() -> None:
+    from development_log import why_failed
+
+    assert why_failed(
+        "tem_autofocus", {"validation_problems": ["no workflow named v1 was saved"]}
+    ).startswith("invalid: no workflow")
+    entry = {
+        "development": [
+            {"seed": 1, "passed": False, "error": "", "result": json.dumps({"defocus_nm": 215.0})},
+            {"seed": 2, "passed": False, "error": "stage limit", "result": "{}"},
+            {"seed": 3, "passed": True, "result": "{}"},
+        ]
+    }
+    assert why_failed("tem_autofocus", entry) == "seed 1: defocus_nm 215 (needs <= 50); seed 2: stage limit"
