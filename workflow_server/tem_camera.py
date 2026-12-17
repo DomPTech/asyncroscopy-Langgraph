@@ -4,7 +4,8 @@ import math
 import numpy as np
 from scipy import ndimage
 
-from .steps import image_shift, register_views, stage_matrix, size_particles, keep
+from .particle_survey import register_views
+from .steps import image_shift, stage_matrix, size_particles, keep
 
 
 
@@ -25,7 +26,7 @@ def camera_registration(first, wide, pitch, wide_pitch):
 
 def camera_map(first, wide, after_x, after_y, pitch, wide_pitch, step):
     """Fit axes from two successive positive moves. Apply no stage gain to particle sizes."""
-    shifts = [image_shift(a, b, pitch, trust=10, box=True)
+    shifts = [image_shift(a, b, pitch, trust=10)
               for a, b in ((first, after_x), (after_x, after_y))]
     vectors = [[v["x_m"], v["y_m"]] for v in shifts]
     calibration = stage_matrix(step, step, *vectors)
@@ -130,8 +131,7 @@ def camera_candidates(frame, params, *, diagnostics=None):
         raise ValueError("Insufficient TEM illumination or contrast. Reacquire before segmentation.")
     lo, hi = [nm * 1e-9 for nm in params["size_nm"]]
     low, high = params["aspect"]
-    measured = size_particles(frame["image"], frame["pixel_m"], lo, hi, "dark", 5, low,
-                              diagnostics=diagnostics)
+    measured = size_particles(frame["image"], frame["pixel_m"], lo, hi, "dark", 5, low)
     spots = measured["found"]
     aspect = [low if low <= 1.6 else max(1.6, 0.55 * low), high]
     spots = keep(spots, {"aspect": aspect})["found"]

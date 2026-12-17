@@ -5,7 +5,8 @@ numpy, scipy and scikit-image (MLM3_Challenges/skill_factory/README.md, commit 7
 together, in a fixed order, from:
 
 1. The source of roles, expressions, steps, scope (no MCP) and standalone (the runner), copied unchanged
-   except that relative imports and the functions in DROPPED are left out.
+   except that relative imports and the functions in DROPPED are left out. Only find_particles
+   includes the particle survey, camera and acquisition modules.
 2. The JSON of the workflow and of every workflow inside it.
 3. The task's conversion functions from challenge.py, SKILL, and run().
 
@@ -30,8 +31,9 @@ from .graph import Agent, Entry
 from .library import Library
 
 PACKAGE = Path(__file__).parent
-MODULES = ("roles", "expressions", "steps", "tem_camera", "scope", "standalone")
-DROPPED = {"scope": {"connect"}}
+MODULES = ("roles", "expressions", "steps", "scope", "standalone")
+PARTICLE_MODULES = ("particle_survey", "tem_camera", "particle_scope")
+DROPPED = {"scope": {"connect"}, "particle_scope": {"scope_for_workflow"}}
 ALLOWED_IMPORTS = {"ast", "dataclasses", "enum", "importlib", "json", "math", "operator", "threading", "time", "typing", "uuid",
                    "numpy", "scipy", "skimage"}
 VENDOR = "autoscript_tem_microscope_client"
@@ -150,7 +152,11 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
     finally:
         if library is None:
             book.close()
-    parts = [flatten(name) for name in MODULES]
+    particle = task == Task.FIND_PARTICLES
+    modules = MODULES + PARTICLE_MODULES if particle else MODULES
+    parts = [flatten(name) for name in modules]
+    runner = "run_particle_spec" if particle else "run_spec"
+    adapter = "ParticleScope" if particle else "DirectScope"
     # The scorer passes no survey choice. Preserve pinned modes and four-input wrappers.
     mode = specs[boundary.workflow].get("inputs", {}).get("mode", {})
     paired = (task == Task.FIND_PARTICLES and boundary.workflow == "find_particles"
@@ -174,7 +180,7 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
                   "def run(microscope: Any, **params: Any) -> dict[str, Any]:\n"
                   f"    inputs = {boundary.inputs.__name__}(params)\n"
                   f"{survey_default}"
-                  "    record = run_spec(WORKFLOWS, WORKFLOW, DirectScope(microscope), inputs)\n"
+                  f"    record = {runner}(WORKFLOWS, WORKFLOW, {adapter}(microscope), inputs)\n"
                   "    if record[\"status\"] != RunStatus.DONE:\n"
                   "        raise RuntimeError(f\"{WORKFLOW} {record['status']}: {record['error']}\")\n"
                   f"    return {{**{boundary.result.__name__}(record[\"outputs\"]), \"outputs\": plain(record[\"outputs\"]),\n"
@@ -182,7 +188,7 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
     if task == Task.FIND_PARTICLES and boundary.workflow == "find_particles" and "reference" in workflow.inputs:
         chunks.append("""def camera_only(microscope, **params):
     '''Camera-only EDMORE experiment with X, Y and nominal return commands.'''
-    outputs = DirectScope(microscope).act("acquire.tem_particles", **find_particles_inputs(params))
+    outputs = ParticleScope(microscope).act("acquire.tem_particles", **find_particles_inputs(params))
     return {**find_particles_result(outputs), "outputs": outputs}
 
 
@@ -194,7 +200,7 @@ def track(microscope, reference=None, *, mode=None, turn=None, **params):
         inputs["mode"] = mode
     if turn is not None:
         inputs["turn"] = turn
-    record = run_spec(WORKFLOWS, WORKFLOW, DirectScope(microscope), inputs)
+    record = run_particle_spec(WORKFLOWS, WORKFLOW, ParticleScope(microscope), inputs)
     if record["status"] != RunStatus.DONE:
         raise RuntimeError(record["error"])
     out = record["outputs"]
@@ -205,7 +211,7 @@ def track(microscope, reference=None, *, mode=None, turn=None, **params):
 
 def retrace(microscope, reference, *, tolerance_nm=10, max_corrections=3, **params):
     # Explicit opt-in return to a saved EDMORE reference, with image verification.
-    scope = DirectScope(microscope)
+    scope = ParticleScope(microscope)
     target = np.array(reference["stage_m"], float)
     errors = []
     for attempt in range(max_corrections + 1):

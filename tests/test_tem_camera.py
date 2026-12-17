@@ -101,7 +101,7 @@ def test_notebook_choice_survives_export(mode):
 
 
 def test_unrelated_camera_and_scan_rejected():
-    from workflow_server.steps import align_survey
+    from workflow_server.particle_survey import align_survey
     rng = np.random.default_rng(71)
     with pytest.raises(ValueError, match="Unreliable TEM/STEM"):
         align_survey(rng.normal(size=(256, 256)), rng.normal(size=(512, 512)), 2e-9, 2e-9)

@@ -141,10 +141,7 @@ class FakeMicroscope:
         aperture = optics.aperture_mechanisms.C2.position
         miss = math.hypot(aperture.x - self.c2_centre.x, aperture.y - self.c2_centre.y)
         level = 0.0 if optics.blanker.is_beam_blanked else 400 * exposure * (0.3 + optics.intensity) * math.exp(-(miss / 2e-5) ** 2)
-        frame = Frame(self.render(size, pixel, centre, 0.5e-9 + 0.003 * abs(defocus), True, max(level, 1.0)), pixel)
-        frame.metadata.acquisition = Bag()
-        frame.metadata.acquisition.acquisition_date_time = "2026-01-01T12:00:00"
-        return frame
+        return Frame(self.render(size, pixel, centre, 0.5e-9 + 0.003 * abs(defocus), True, max(level, 1.0)), pixel)
 
     def scan(self, detector: DetectorType, size: int, dwell: float) -> Frame:
         self.log.append(("scan", str(detector), size, dwell))

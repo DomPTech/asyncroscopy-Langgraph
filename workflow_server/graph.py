@@ -10,8 +10,9 @@ from langgraph.graph.state import CompiledStateGraph
 from . import steps as step_module
 from .agents import converse
 from .expressions import expressions_in, fill, references
+from .particle_scope import SurveyRunner, scope_for_workflow, survey_ports
 from .roles import ScopeError, ValueType, check_args, check_value, roles, types
-from .standalone import (END as LAST, START as FIRST, Edge, Names, NodeKind, Rules, RunRecord, Runner, Spec, TraceEntry, base_ports, edge_condition as condition,
+from .standalone import (END as LAST, START as FIRST, Edge, Names, NodeKind, Rules, RunRecord, Spec, TraceEntry, base_ports, edge_condition as condition,
                          edge_routes as routes, next_node, run_record, step_limit)
 from .tools import tool_inputs, tool_outputs
 
@@ -325,7 +326,7 @@ class Workflow(Entry):
         return {node[NodeKind.TOOL] for node in self.nodes.values() if NodeKind.TOOL in node}
 
     def ports(self, node: Spec) -> tuple[Rules, Rules]:
-        known = base_ports(node)
+        known = survey_ports(node) or base_ports(node)
         if known:
             return known
         if NodeKind.TOOL in node:
@@ -554,7 +555,7 @@ class Workflow(Entry):
         return work
 
 
-class Job(Runner):
+class Job(SurveyRunner):
     """A run through LangGraph, which can also hold agents and tools of other servers."""
 
     def __init__(self, scope: Any, max_seconds: float, on_event: Callable[[TraceEntry], None] | None = None, model: Any = None) -> None:
@@ -618,5 +619,6 @@ def run(workflow: Entry, scope: Any, inputs: Names | None = None, max_seconds: f
     problem = why_not(workflow, scope, model)
     if problem:
         raise ScopeError(problem)
+    scope = scope_for_workflow(scope, workflow)
     job = Job(scope, float(max_seconds or workflow.spec.get("max_seconds") or 600), on_event, model)
     return run_record(job, workflow, inputs, workflow.outside(), run_id, hash=workflow.hash())

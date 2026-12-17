@@ -1,5 +1,6 @@
 """The standalone skill files: their checks, that they run without the framework, and that they behave like the library."""
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -56,6 +57,18 @@ def test_the_committed_skill_files_match_the_source() -> None:
     for task in Task:
         text, _ = assemble(task)
         assert (Path(__file__).parents[1] / "skills" / f"{task}.py").read_text(encoding="utf-8") == text, f"run: workflow_server export skills ({task})"
+
+
+def test_particle_support_is_isolated(skills):
+    manifest = json.loads((skills / "export.json").read_text(encoding="utf-8"))
+    for task in Task:
+        source = (skills / f"{task}.py").read_text(encoding="utf-8")
+        particle = task == Task.FIND_PARTICLES
+        for module in ("particle_scope", "particle_survey", "tem_camera"):
+            assert (f"workflow_server/{module}.py" in manifest[task]["sources"]) == particle
+        for helper in ("movement_factor", "camera_particles", "scan_metadata", "register_views"):
+            assert (f"def {helper}(" in source) == particle
+        assert ("acquire.tem_particles" in source) == particle
 
 
 def test_workflows_with_agents_are_not_exported() -> None:

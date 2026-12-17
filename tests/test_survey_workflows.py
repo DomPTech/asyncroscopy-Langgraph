@@ -260,7 +260,7 @@ def test_relative_particle_centres_follow_rotated_overlapping_scans(shipped):
 
 
 def test_motion_rejects_changed_pitch_or_bad_overlap():
-    from workflow_server.steps import movement_factor
+    from workflow_server.particle_survey import movement_factor
 
     rng = np.random.default_rng(92)
     a = dict(stage_m=[0, 0], image=rng.normal(size=(256, 256)), pixel_m=1e-9)
@@ -275,8 +275,8 @@ def test_motion_rejects_changed_pitch_or_bad_overlap():
 
 def test_registration_refuses_rotated_scan_and_drops_private_metadata():
     from types import SimpleNamespace
-    from workflow_server.scope import scan_metadata
-    from workflow_server.steps import movement_factor
+    from workflow_server.particle_scope import scan_metadata
+    from workflow_server.particle_survey import movement_factor
 
     settings = SimpleNamespace(scan_rotation=0.0, dwell_time=2e-6, frame_time=8.4)
     result = SimpleNamespace(pixel_size=SimpleNamespace(x=3e-9, y=3e-9), detector="HAADF")
@@ -289,7 +289,7 @@ def test_registration_refuses_rotated_scan_and_drops_private_metadata():
 
 def test_tem_survey_recovers_rotation_and_centre():
     from scipy import ndimage
-    from workflow_server.steps import align_survey
+    from workflow_server.particle_survey import align_survey
 
     rng = np.random.default_rng(76)
     scan = np.zeros((512, 512))
