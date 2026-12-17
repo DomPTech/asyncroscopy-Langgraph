@@ -83,13 +83,17 @@ def test_a_failing_branch_stops_the_run_the_same_way():
     assert [e["node"] for e in record["trace"]] == ["begin", "x", "y"]
 
 
-def test_a_fork_needs_its_join_and_branches_do_not_read_each_other():
+def test_the_new_shapes_are_checked():
     spec = copy.deepcopy(FORK)
     spec["edges"] = spec["edges"][:1]
     assert any("needs a join" in p for p in Workflow(spec).problems())
     spec = copy.deepcopy(FORK)
     spec["nodes"]["y"]["with"]["defocus_m"] = "{begin.defocus_m + x.value}"
     assert any("x may not have run yet" in p for p in Workflow(spec).problems())
+
+    spec = copy.deepcopy(GROUP)
+    spec["nodes"]["pair"]["group"]["nodes"]["s"] = calc("{inputs.nothing}")
+    assert any("group" in p and "there is no input 'nothing'" in p for p in Workflow(spec).problems())
 
 
 SWITCH = {
@@ -206,12 +210,6 @@ def test_a_group_runs_inline_with_its_own_inputs():
     assert [e["node"] for e in record["trace"]][:2] == ["pair/r", "pair/s"]
     assert "def wf_grouped__pair(" in code
     assert "subgraph pair" in Workflow(GROUP).mermaid()
-
-
-def test_a_group_with_a_problem_says_so():
-    spec = copy.deepcopy(GROUP)
-    spec["nodes"]["pair"]["group"]["nodes"]["s"] = calc("{inputs.nothing}")
-    assert any("group" in p and "there is no input 'nothing'" in p for p in Workflow(spec).problems())
 
 
 def test_the_diagram_shows_forks_conditions_and_maps():
