@@ -30,7 +30,7 @@ from .graph import Agent, Entry
 from .library import Library
 
 PACKAGE = Path(__file__).parent
-MODULES = ("roles", "expressions", "steps", "scope", "standalone")
+MODULES = ("roles", "expressions", "steps", "tem_camera", "scope", "standalone")
 DROPPED = {"scope": {"connect"}}
 ALLOWED_IMPORTS = {"ast", "dataclasses", "enum", "importlib", "json", "math", "operator", "threading", "time", "typing", "uuid",
                    "numpy", "scipy", "skimage"}
@@ -151,6 +151,11 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
         if library is None:
             book.close()
     parts = [flatten(name) for name in MODULES]
+    # The scorer passes no survey choice. Preserve pinned modes and four-input wrappers.
+    mode = specs[boundary.workflow].get("inputs", {}).get("mode", {})
+    paired = (task == Task.FIND_PARTICLES and boundary.workflow == "find_particles"
+              and set(mode.get("choices", [])) == {"TEM_STEM", "STEM"})
+    survey_default = '    inputs["mode"] = "TEM_STEM"\n' if paired else ""
     functions = list(dict.fromkeys([*boundary.helpers, boundary.inputs, boundary.result]))
     edges = "\n\n\n".join(inspect.getsource(function).rstrip() for function in functions)
     imports = joined(parts, [function.__name__ for function in functions] + ["SKILL", "WORKFLOWS", "WORKFLOW", "run"])
@@ -168,11 +173,51 @@ def assemble(task: Task, library: Library | None = None, workflow_name: str = ""
     chunks.append(f"SKILL = {skill!r}\n\n\n"
                   "def run(microscope: Any, **params: Any) -> dict[str, Any]:\n"
                   f"    inputs = {boundary.inputs.__name__}(params)\n"
+                  f"{survey_default}"
                   "    record = run_spec(WORKFLOWS, WORKFLOW, DirectScope(microscope), inputs)\n"
                   "    if record[\"status\"] != RunStatus.DONE:\n"
                   "        raise RuntimeError(f\"{WORKFLOW} {record['status']}: {record['error']}\")\n"
                   f"    return {{**{boundary.result.__name__}(record[\"outputs\"]), \"outputs\": plain(record[\"outputs\"]),\n"
                   "            \"seconds\": record[\"seconds\"], \"role_calls\": record[\"role_calls\"]}\n")
+    if task == Task.FIND_PARTICLES and boundary.workflow == "find_particles" and "reference" in workflow.inputs:
+        chunks.append("""def camera_only(microscope, **params):
+    '''Camera-only EDMORE experiment with X, Y and nominal return commands.'''
+    outputs = DirectScope(microscope).act("acquire.tem_particles", **find_particles_inputs(params))
+    return {**find_particles_result(outputs), "outputs": outputs}
+
+
+def track(microscope, reference=None, *, mode=None, turn=None, **params):
+    '''One scan. Pass the previous raw reference or a calibrated overlapping reference.'''
+    inputs = find_particles_inputs(params)
+    inputs["reference"] = reference
+    if mode is not None:
+        inputs["mode"] = mode
+    if turn is not None:
+        inputs["turn"] = turn
+    record = run_spec(WORKFLOWS, WORKFLOW, DirectScope(microscope), inputs)
+    if record["status"] != RunStatus.DONE:
+        raise RuntimeError(record["error"])
+    out = record["outputs"]
+    local = [[(p["stage_x_m"] - out["origin_m"][0]) * 1e9, (p["stage_y_m"] - out["origin_m"][1]) * 1e9]
+             for p in out["found"]]
+    return {**find_particles_result(out), "local_positions_nm": local, **out}
+
+
+def retrace(microscope, reference, *, tolerance_nm=10, max_corrections=3, **params):
+    # Explicit opt-in return to a saved EDMORE reference, with image verification.
+    scope = DirectScope(microscope)
+    target = np.array(reference["stage_m"], float)
+    errors = []
+    for attempt in range(max_corrections + 1):
+        scope.act("stage.move", x_m=float(target[0]), y_m=float(target[1]))
+        result = track(microscope, reference, **params)
+        delta = np.array(result["travel_m"])
+        errors.append(math.hypot(*delta) * 1e9)
+        if errors[-1] <= tolerance_nm:
+            break
+        target = np.array(result["reference"]["stage_m"]) - delta
+    return {"verified": errors[-1] <= tolerance_nm, "errors_nm": errors, "result": result}
+""")
     text = "\n\n\n".join(chunks)
     problems = check_skill(text)
     if problems:

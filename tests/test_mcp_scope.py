@@ -479,3 +479,34 @@ def test_two_runs_take_turns_on_one_microscope():
     finally:
         first.close()
         second.close()
+
+
+def test_particle_twin_native_scan(monkeypatch):
+    from workflow_server.particle_mcp import TwinScan, ScanTrial
+
+    server = asyncroscopy(devices=("DigitalTwinParticles",))
+    discover = TwinScan._find_tools
+
+    def native_only(scope):
+        discover(scope)
+        for command in ("set_imsize", "get_imsize", "set_scan_region"):
+            scope.commands.pop(command)
+
+    monkeypatch.setattr(TwinScan, "_find_tools", native_only)
+    monkeypatch.setattr(TwinScan, "_saved", lambda scope, key: (counts, {"detector": "HAADF"}))
+    scope = TwinScan(server)
+    try:
+        scan = scope.acts["acquire.scan"]
+        result = scan(size=64, dwell_s=1e-6, fov_m=2e-7, detector="haadf")
+        assert result["pixel_m"] == pytest.approx(2e-7 / 64)
+        assert server.state["did"] == ["scan"]
+        with pytest.raises(ScopeError, match="settings changed"):
+            scan(size=64, dwell_s=1e-6, fov_m=1e-6, detector="haadf")
+        assert server.state["did"] == ["scan"]
+        with pytest.raises(ScopeError, match="dimensions"):
+            scan(size=512, dwell_s=1e-6, fov_m=2e-7, detector="haadf")
+        trial = ScanTrial("find_particles", (1,), positions=[])
+        trial.runs.append(dict(seed=1, initial={}, error=""))
+        assert trial.executed and not trial.passed
+    finally:
+        scope.close()

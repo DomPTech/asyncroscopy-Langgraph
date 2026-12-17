@@ -230,3 +230,75 @@ def test_twin_gold_lines_come_from_the_particles(shipped, twin):
     assert min(spectrum["table"]["Au M"] for spectrum in on) > 20 * max(abs(off["table"]["Au M"]), 10)
     assert "Au" not in off["elements"] and "C" in off["elements"]
     scope.finish()
+
+
+def test_relative_particle_centres_follow_rotated_overlapping_scans(shipped):
+    scope = WanderingScope(scattered(75, 0.85e-6), scales=(0.68, 0.91))
+    scope.read_at = np.array([2e-6, -3e-6])
+    anchor = scope.read_at.copy()  # deliberately unrelated to the physical origin
+    c, s = np.cos(scope.angle), np.sin(scope.angle)
+    options = dict(smallest_m=15e-9, largest_m=60e-9, half_m=0.91e-6, size=512, turn=[[c, -s], [s, c]])
+    wf = shipped.workflow("find_particles")
+    for axis, expected in [(None, None), ("x_m", 0.68), ("y_m", 0.91)]:
+        if axis:
+            scope.act("stage.move", **{axis: scope.read("stage.move")[axis] + 200e-9})
+        record = wf.run(scope, options)
+        assert record["status"] == "done", record["error"]
+        out = record["outputs"]
+        assert out["centre_m"] == pytest.approx(anchor + scope.true, abs=2e-9)
+        assert out["offset_m"] == pytest.approx(anchor + scope.true - scope.read_at, abs=2e-9)
+        if expected is None:
+            assert out["factor"] is None and out["quality"] is None
+        else:
+            assert out["factor"] == pytest.approx(expected, abs=0.01)
+            assert out["quality"] >= 10
+        assert out["count"] > 25
+        for particle in out["found"]:
+            xy = [particle["stage_x_m"], particle["stage_y_m"]]
+            assert np.min(np.linalg.norm(scope.spots[:, :2] + anchor - xy, axis=1)) < 5e-9
+        options["reference"] = out["reference"]
+
+
+def test_motion_rejects_changed_pitch_or_bad_overlap():
+    from workflow_server.steps import movement_factor
+
+    rng = np.random.default_rng(92)
+    a = dict(stage_m=[0, 0], image=rng.normal(size=(256, 256)), pixel_m=1e-9)
+    b = dict(a, image=rng.normal(size=(256, 256)), stage_m=[30e-9, 0])
+    with pytest.raises(ValueError, match="same pixel size"):
+        movement_factor(a, dict(b, pixel_m=2e-9))
+    with pytest.raises(ValueError, match="do not match"):
+        movement_factor(a, b)
+    with pytest.raises(ValueError, match="without scale"):
+        movement_factor(a, b, [[2, 0], [0, 2]])
+
+
+def test_registration_refuses_rotated_scan_and_drops_private_metadata():
+    from types import SimpleNamespace
+    from workflow_server.scope import scan_metadata
+    from workflow_server.steps import movement_factor
+
+    settings = SimpleNamespace(scan_rotation=0.0, dwell_time=2e-6, frame_time=8.4)
+    result = SimpleNamespace(pixel_size=SimpleNamespace(x=3e-9, y=3e-9), detector="HAADF")
+    md = scan_metadata(SimpleNamespace(binary_result=result, scan_settings=settings, private_truth="secret"))
+    assert md == dict(detector="HAADF", rotation_rad=0., dwell_s=2e-6, frame_s=8.4)
+    a = dict(stage_m=[0, 0], image=np.ones((32, 32)), pixel_m=3e-9, metadata=md)
+    with pytest.raises(ValueError, match="rotation_rad"):
+        movement_factor(a, dict(a, metadata=dict(md, rotation_rad=0.3)))
+
+
+def test_tem_survey_recovers_rotation_and_centre():
+    from scipy import ndimage
+    from workflow_server.steps import align_survey
+
+    rng = np.random.default_rng(76)
+    scan = np.zeros((512, 512))
+    scan[tuple(rng.integers(0, 512, (2, 360)))] = 1
+    scan = ndimage.gaussian_filter(scan, 2)
+    camera = -np.rot90(scan[104:360, 145:401])
+    quality, angle, shift = align_survey(camera, scan, 2e-9, 2e-9)
+    assert quality >= 10
+    assert angle == pytest.approx(-90, abs=0.5)
+    assert shift == pytest.approx([-34e-9, -48e-9], abs=2e-9)
+    with pytest.raises(ValueError, match="Unreliable TEM/STEM"):
+        align_survey(np.zeros_like(camera), scan, 2e-9, 2e-9)

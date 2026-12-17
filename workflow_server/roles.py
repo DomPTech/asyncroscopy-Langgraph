@@ -98,6 +98,10 @@ image_out = {"image": {"type": "image", "unit": "counts", "doc": "raw pixels, ro
              "key": text("where the instrument saved the data, empty when it did not")}
 
 all_roles = [
+    Role("acquire.tem_particles", "EDMORE TEM camera survey. Commands X and Y calibration moves and a nominal return.",
+         {"smallest_m": number("m", min=1e-10), "largest_m": number("m", min=1e-10),
+          "aspect_low": number(min=1), "aspect_high": number(min=1)},
+         {"found": {"type": "list"}, "count": whole(), "illumination": {"type": "object"}}, can_read=False),
     Role("acquire.image", "Take one TEM camera image.",
          {"size": whole("px", "image width and height", default=512, min=64, max=4096),
           "exposure_s": number("s", "exposure time", default=0.2, min=0.001, max=10.0)},
@@ -106,8 +110,9 @@ all_roles = [
          {"size": whole("px", "image width and height", default=512, min=64, max=4096),
           "dwell_s": number("s", "time per pixel", default=1e-6, min=5e-8, max=1e-3),
           "fov_m": number("m", "width of the scanned field", default=None, min=1e-9, max=1e-3),
-          "detector": text("detector name, empty for the usual one", default="")},
-         image_out, can_read=False),
+          "detector": text("detector name, empty for the usual one", default=""),
+          "survey_mode": text("TEM_STEM for a camera reference on EDMORE, STEM for scan only", default="STEM", choices=["TEM_STEM", "STEM"])},
+         {**image_out, "survey": {"type": "object", "doc": "optional TEM reference at the same stage reading"}, "metadata": {"type": "object", "doc": "Reported scan settings when available"}}, can_read=False),
     Role("acquire.diffraction", "Take one camera picture of the diffraction disc of the focused (STEM) probe.",
          {"size": whole("px", "image width and height", default=512, min=64, max=4096),
           "exposure_s": number("s", "exposure time", default=0.2, min=0.001, max=10.0),

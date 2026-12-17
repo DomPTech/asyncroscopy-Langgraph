@@ -161,8 +161,9 @@ def turning_point(x: list[float], y: list[float], kind: str) -> Outputs:
     return {"x": float(np.clip(best, xs[i - 1], xs[i + 1])), "at_edge": False}
 
 
-def flat(a: np.ndarray, size: float) -> np.ndarray:
-    blurred = ndimage.gaussian_filter(a, size)
+def flat(a: np.ndarray, size: float, box: bool = False) -> np.ndarray:
+    # A running mean with the same spatial variance avoids a very wide Gaussian on large scans.
+    blurred = ndimage.uniform_filter(a, round(math.sqrt(12) * size) | 1) if box else ndimage.gaussian_filter(a, size)
     return a / np.maximum(blurred, 1e-6 * max(float(np.abs(blurred).max()), 1e-12)) - 1
 
 
@@ -179,7 +180,7 @@ def detail(a: np.ndarray) -> np.ndarray:
        "trust": number("", "the least quality to accept; below it the step fails. Two images of different areas reach about 8, so use 10 or more. 0 accepts every match, for a workflow that checks quality itself", default=10.0, min=0)},
       {"x_m": number("m", "shift to the right"), "y_m": number("m", "shift upwards"), "x_px": number("px", "shift to the right"),
        "y_px": number("px", "shift upwards"), "quality": number("", "height of the match above the noise")})
-def image_shift(before: np.ndarray, after: np.ndarray, pixel_m: float, reversed: bool = False, trust: float = 0.0) -> Outputs:
+def image_shift(before: np.ndarray, after: np.ndarray, pixel_m: float, reversed: bool = False, trust: float = 0.0, *, box: bool = False) -> Outputs:
     a, b = pixels(before), pixels(after)
     if a.shape != b.shape:
         raise ValueError("both images need the same size")
@@ -189,7 +190,7 @@ def image_shift(before: np.ndarray, after: np.ndarray, pixel_m: float, reversed:
     if np.array_equal(a, b):
         raise ValueError("before and after are the same image, so there is nothing to compare; check which image each one names, for example .all[-1] is the newest of a collecting node")
     window = np.outer(np.hanning(a.shape[0]), np.hanning(a.shape[1]))
-    a, b = (detail(v) if reversed else ndimage.gaussian_filter(flat(v, min(v.shape) / 8), 1.0) for v in (a, b))
+    a, b = (detail(v) if reversed else ndimage.gaussian_filter(flat(v, min(v.shape) / 8, box), 1.0) for v in (a, b))
     fa, fb = (np.fft.rfft2((v - v.mean()) * window) for v in (a, b))
     cross = fb * np.conj(fa)
     match = np.fft.fftshift(np.fft.irfft2(cross if reversed else cross / np.maximum(np.abs(cross), 1e-12) ** 0.5, s=a.shape))
@@ -210,6 +211,138 @@ def image_shift(before: np.ndarray, after: np.ndarray, pixel_m: float, reversed:
                          "A lower trust does not make the shift right: give the images more detail, for example with more defocus or a lower magnification")
     return {"x_m": float(x * pixel_m), "y_m": float(y * pixel_m), "x_px": float(x), "y_px": float(y),
             "quality": quality}
+
+
+def align_survey(cam, stem, pc, ps):
+    """Match TEM edge contrast to STEM mass contrast at a shared pixel pitch."""
+    def features(img, camera):
+        a = np.asarray(img, float)
+        high = a - ndimage.gaussian_filter(a, 5 if camera else 12)
+        return ndimage.gaussian_filter(abs(high), 1.5) if camera else np.maximum(high, 0)
+
+    if min(pc, ps) <= 0 or any(a.ndim != 2 or a.shape[0] != a.shape[1] for a in (cam, stem)):
+        raise ValueError("Expected calibrated, square TEM and STEM images")
+    return register_views(features(cam, True), features(stem, False), pc, ps, "TEM/STEM", whiten=True)
+
+
+def register_views(source, target, pc, ps, label, *, whiten=False):
+    """Rotate the first image onto the second. Express their centre offset in target axes."""
+    def search(n, angles):
+        pitch = max(pc * len(source), ps * len(target) / 2) / n
+        def sample(a, p, size):
+            scale = pitch / p
+            v = ndimage.gaussian_filter(a, 0.4 * scale)
+            v = ndimage.affine_transform(v, np.eye(2) * scale, (len(v)-1 - (size-1)*scale)/2,
+                                         output_shape=(size, size), order=1)
+            v = np.clip((v - np.median(v)) / max(v.std(), 1e-12), -2, 3)
+            return v - v.mean()
+        x, y = sample(source, pc, n), sample(target, ps, 2*n)
+        spectrum = np.fft.rfft2(y)
+        best = None
+        for angle in angles:
+            u = ndimage.rotate(x, angle, reshape=False, order=1)
+            cross = spectrum * np.fft.rfft2(u, s=y.shape).conj()
+            if whiten:
+                # Partial phase correlation reduces broad background peaks while
+                # retaining more signal than full normalization on noisy images.
+                cross /= np.sqrt(np.maximum(np.abs(cross), 1e-12))
+            c = np.fft.irfft2(cross, s=y.shape)
+            row, col = np.unravel_index(c.argmax(), c.shape)
+            q = float((c.max()-c.mean()) / max(c.std(), 1e-12))
+            if best is None or q > best[0]:
+                best = q, float(angle), [(n/2-col)*pitch, (row-n/2)*pitch]
+        return best
+    _, theta, _ = search(128, range(-180,180,3))
+    _, theta, _ = search(256, theta + np.arange(-2,2.01,0.5))
+    quality, theta, shift = search(512, theta + np.arange(-0.5,0.51,0.25))
+    if not math.isfinite(quality) or quality < 10 or max(map(abs, shift)) >= ps * len(target) / 2:
+        raise ValueError(f"Unreliable {label} registration (quality {quality:.1f}). Check illumination and field overlap.")
+    return quality, theta, shift
+
+
+def survey_geometry(scan: dict, turn) -> tuple[dict, np.ndarray]:
+    """Validate reported geometry before using a scan as an EDMORE reference."""
+    md = dict(scan.get("metadata", {}))
+    axes = np.eye(2) if turn is None else np.asarray(turn, float)
+    if "pixel_xy_m" in md:
+        dims = md["size_px"]
+        if dims != list(scan["image"].shape[::-1]) or not np.allclose(
+                np.multiply(dims, md["pixel_xy_m"]), md["fov_xy_m"], rtol=1e-5, atol=1e-15):
+            raise ValueError("Scan dimensions, pixel pitch and field of view disagree")
+        md.update(stage_xy_m=list(scan["stage_m"]), z_m=scan["z_m"], tilt_rad=scan["tilt_rad"])
+        if not md.get("timestamp") or not md.get("frame_s") or not md.get("dwell_s"):
+            raise ValueError("A survey needs acquisition time, frame time and dwell time")
+        if md["frame_s"] + 1e-6 < math.prod(dims) * md["dwell_s"]:
+            raise ValueError("Reported frame is shorter than its pixel dwell budget")
+        if not np.allclose(md["scan_area"], [0, 0, 1, 1]):
+            raise ValueError("Use a full frame for the survey")
+        angle = md["rotation_rad"]
+        if np.array_equal(axes, np.eye(2)):
+            c, s = math.cos(angle), math.sin(angle)
+            axes = np.array([[c, -s], [s, c]])
+    return md, axes
+
+
+@step("movement_factor", "Register two overlapping raw scans. Only relative motion is observable. Start with no before, then pass the returned reference.",
+      {"before": {"type": "object", "default": None, "doc": "previous reference, including raw image, pixel_m, stage_m and centre_m"},
+       "after": {"type": "object", "doc": "image, pixel_m and stage_m (readback [x,y] in metres) at the same scan settings"},
+       "turn": items("image right/up to stage XY orientation, without scale", default=[[1, 0], [0, 1]])},
+      {"reference": {"type": "object", "doc": "current scan with estimated centre_m, for the next pair"},
+       "centre_m": items("registered centre in the survey frame", "m"),
+       "origin_m": items("first field readback", "m"), "axes": items("scan to stage orientation"), "local_m": items("centre relative to survey origin", "m"),
+       "elapsed_s": {"type": "any", "doc": "time between frame midpoints when available"},
+       "travel_m": items("signed displacement along stage axes", "m"),
+       "offset_m": items("cumulative centre minus readback", "m"),
+       "factor": {"type": "any", "doc": "travel / readback length, undefined without a readback change"},
+       "quality": {"type": "any", "doc": "correlation peak in standard deviations for a camera pair or successive scans"}})
+def movement_factor(before: dict | None, after: dict, turn=None) -> Outputs:
+    """Use raw overlapping frames. Stage coordinates are in metres. The first frame anchors a local map."""
+    stage = np.asarray(after["stage_m"], float)
+    pixel = float(after["pixel_m"])
+    if stage.shape != (2,) or not np.isfinite(stage).all() or not math.isfinite(pixel) or pixel <= 0:
+        raise ValueError("Need finite stage XY and positive pixel size in metres")
+    centre, travel = stage, np.zeros(2)
+    factor = quality = elapsed = None
+    new, axes = survey_geometry(after, turn)
+    origin = stage
+    survey = after.get("survey")
+    if survey and before is None:
+        quality, angle, displacement = align_survey(survey["image"], after["image"], survey["pixel_m"], pixel)
+        centre = stage + axes @ displacement
+        new.update(survey_mode="TEM_STEM", camera_rotation_deg=angle, camera_quality=quality,
+                   camera_pixel_m=survey["pixel_m"], camera_timestamp=survey["timestamp"],
+                   camera_exposure_s=survey["exposure_s"], camera_detector=survey["detector"])
+    else:
+        new["survey_mode"] = "STEM"
+    if before is not None:
+        if not math.isclose(pixel, before["pixel_m"], rel_tol=1e-6):
+            raise ValueError("Use the same pixel size for both scans")
+        if axes.shape != (2, 2) or not np.allclose(axes.T @ axes, np.eye(2), atol=1e-6):
+            raise ValueError("Use stage_matrix.turn without scale")
+        old = before.get("metadata", {})
+        origin = np.asarray(before.get("origin_m", before.get("centre_m", before["stage_m"])))
+        if "pixel_xy_m" in new:
+            def midpoint(md):
+                end = time.mktime(time.strptime(md["timestamp"], "%Y-%m-%dT%H:%M:%S"))
+                return end - md["frame_s"] / 2
+            elapsed = midpoint(new) - midpoint(old)
+            if elapsed < 0:
+                raise ValueError("Survey timestamps are out of order")
+        for field in ("detector", "rotation_rad", "beam_shift_m", "scan_area", "z_m", "tilt_rad", "dwell_s", "fov_xy_m"):
+            if field in old and field in new and old[field] != new[field]:
+                raise ValueError(f"Scan {field} changed. Start a new reference.")
+        shift = image_shift(before["image"], after["image"], pixel, trust=10, box=True)
+        travel = -axes @ [shift["x_m"], shift["y_m"]]
+        centre = np.asarray(before.get("centre_m", before["stage_m"])) + travel
+        distance = math.dist(stage, before["stage_m"])
+        factor = math.hypot(*travel) / distance if distance else None
+        quality = shift["quality"]
+    reference = dict(image=after["image"], pixel_m=pixel, stage_m=stage.tolist(),
+                     centre_m=centre.tolist(), origin_m=origin.tolist(), metadata=new)
+    return dict(reference=reference, centre_m=centre.tolist(), travel_m=travel.tolist(),
+                origin_m=origin.tolist(), axes=axes.tolist(), local_m=(centre - origin).tolist(), elapsed_s=elapsed,
+                offset_m=(centre - stage).tolist(), factor=factor, quality=quality)
+
 
 
 @step("lighting", "Tell whether the beam lights the whole image evenly.",
@@ -459,7 +592,7 @@ def split_touching(body: np.ndarray, level: np.ndarray, cut: float) -> Iterator[
       {"found": items("the particles from smallest_m to largest_m: x_m, y_m (from the centre, x right, y up), x, y (0 to 1 from the top left), size_m, "
                       "length_m, width_m, aspect, strength, sum"), "count": whole("", "number of particles in found"),
        "everything": items("every particle, also those outside the sizes of interest, with the same values")})
-def size_particles(image: np.ndarray, pixel_m: float, smallest_m: float, largest_m: float, tone: str, strength: float, least_aspect: float) -> Outputs:
+def size_particles(image: np.ndarray, pixel_m: float, smallest_m: float, largest_m: float, tone: str, strength: float, least_aspect: float, *, diagnostics=None) -> Outputs:
     a = pixels(image) * (-1 if Tone(tone) is Tone.DARK else 1)
     a = a - a.min()
     smooth = ndimage.gaussian_filter(a, float(np.clip(0.12 * smallest_m / pixel_m, 0.6, 1.0)))
@@ -471,6 +604,8 @@ def size_particles(image: np.ndarray, pixel_m: float, smallest_m: float, largest
     noise = max(1.4826 * float(np.median(np.abs(over[film] - middle))), 1e-12)
     over -= middle
     labels = measure.label(over > strength * noise, connectivity=1)
+    if diagnostics is not None:
+        diagnostics.update(signal=over, noise=noise, labels=labels)
     found = []
     for n, place in enumerate(ndimage.find_objects(labels), 1):
         place = tuple(slice(max(side.start - 1, 0), side.stop + 1) for side in place)

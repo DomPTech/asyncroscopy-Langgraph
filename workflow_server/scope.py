@@ -1,9 +1,11 @@
 import importlib
+import math
 import json
 import threading
 import time
 from typing import Any, Callable
 
+from .tem_camera import camera_particles
 from .roles import MissingRole, NodeKind, Role, ScopeError, Stopped, TextEnum, check_args, roles
 
 Values = dict[str, Any]
@@ -64,8 +66,19 @@ class Scope:
         args = check_args(role, args, rule.sets)
         return self._timed(NodeKind.ACT, role, args, lambda: self._confirmed(role, args))
 
+    def tem_survey(self) -> Values:
+        raise ScopeError("The paired TEM survey requires the EDMORE TEM adapter")
+
     def _confirmed(self, role: str, args: Values) -> Values:
-        gave = self._do(role, args) or {}
+        if role == "acquire.scan":
+            args = dict(args)
+            mode = args.pop("survey_mode")
+            survey = self.tem_survey() if mode == "TEM_STEM" else {}
+            gave = self._do(role, args)
+            gave["survey"] = survey
+            gave.setdefault("metadata", {})
+        else:
+            gave = self._do(role, args) or {}
         if role in tolerances and role not in self.unreadable:
             now = self._get(role)
             for name, value in args.items():
@@ -111,6 +124,29 @@ class Scope:
                 self.calls.append({"how": how, "role": role, "args": args, "seconds": round(time.perf_counter() - started, 3), "error": error})
 
 
+def scan_metadata(md: Any) -> Values:
+    """Keep acquisition geometry and timing only. No extra instrument requests."""
+    result = md.binary_result
+    pitch = result.pixel_size
+    if pitch.y is not None and not math.isclose(pitch.x, pitch.y, rel_tol=1e-6):
+        raise ScopeError("Particle coordinates require square pixels")
+    scan = getattr(md, "scan_settings", None)
+    beam = getattr(getattr(md, "optics", None), "beam_shift", None)
+    roi = getattr(scan, "scan_area", None)
+    data = {"detector": getattr(result, "detector", None), "rotation_rad": getattr(scan, "scan_rotation", None),
+            "dwell_s": getattr(scan, "dwell_time", None), "frame_s": getattr(scan, "frame_time", None),
+            "timestamp": getattr(getattr(md, "acquisition", None), "acquisition_date_time", None),
+            "beam_shift_m": [beam.x, beam.y] if beam is not None else None,
+            "scan_area": [roi.left, roi.top, roi.width, roi.height] if roi is not None else None}
+    dims = getattr(result, "image_size", None)
+    fov = getattr(getattr(md, "optics", None), "scan_field_of_view", None)
+    if dims is not None:
+        data.update(pixel_xy_m=[pitch.x, pitch.y], size_px=[int(dims.x), int(dims.y)])
+    if fov is not None:
+        data["fov_xy_m"] = [fov.x, fov.y]
+    return {key: value for key, value in data.items() if value is not None}
+
+
 class DirectScope(Scope):
     """Roles on an AutoScript TEM client. It refuses any server that does not call itself a twin."""
     kind = Backend.DIRECT
@@ -144,6 +180,18 @@ class DirectScope(Scope):
         if self.owned:
             self.m.disconnect()
 
+    def tem_survey(self) -> Values:
+        # Reading the saved scan field may already have switched to STEM.
+        if self.tem_intensity is not None:
+            self.finish()
+        self._tem()
+        original = self.read("optics.intensity")
+        try:
+            self.act("optics.intensity", intensity=0.60)
+            return self.act("acquire.image", size=1024, exposure_s=0.8)
+        finally:
+            self.act("optics.intensity", **original)
+
     def _tem(self) -> None:
         if str(self.m.optics.optical_mode).rsplit(".", 1)[-1].lower() == "stem":
             raise ScopeError("the microscope is in STEM mode; this role needs TEM mode")
@@ -154,9 +202,17 @@ class DirectScope(Scope):
     def _do(self, role: str, a: Values) -> Values:
         m, st, en = self.m, self.st, self.en
         optics = m.optics
+        if role == "acquire.tem_particles":
+            self._tem()
+            return camera_particles(self, **a)
         if role == "acquire.image":
             self._tem()
-            return self._picture(m.acquisition.acquire_camera_image(en.CameraType.BM_CETA, a["size"], a["exposure_s"]))
+            frame = m.acquisition.acquire_camera_image(en.CameraType.BM_CETA, a["size"], a["exposure_s"])
+            picture = self._picture(frame)
+            acquisition = getattr(frame.metadata, "acquisition", None)
+            if acquisition is not None:
+                picture.update(timestamp=acquisition.acquisition_date_time, exposure_s=a["exposure_s"], detector="BM_CETA")
+            return picture
         if role in ("acquire.scan", "optics.fov", "beam.place", "acquire.spectrum", "acquire.diffraction"):
             return self._stem(role, a)
         if role == "optics.focus":
@@ -194,7 +250,8 @@ class DirectScope(Scope):
         elif role == "acquire.scan":
             if a["fov_m"] is not None:
                 m.optics.scan_field_of_view = a["fov_m"]
-            return self._picture(m.acquisition.acquire_stem_image(a["detector"] or en.DetectorType.HAADF, a["size"], a["dwell_s"]))
+            frame = m.acquisition.acquire_stem_image(a["detector"] or en.DetectorType.HAADF, a["size"], a["dwell_s"])
+            return {**self._picture(frame), "metadata": scan_metadata(frame.metadata)}
         elif role == "acquire.diffraction":
             lengths, before = m.optics.camera_length, m.optics.camera_length.value
             try:
