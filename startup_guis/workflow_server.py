@@ -77,6 +77,8 @@ QPushButton#stop { background: #b42318; }
 QPushButton#start:disabled, QPushButton#stop:disabled { background: #8b949e; }
 """
 editable = Qt.ItemFlag.ItemIsEditable
+yaml_files = "YAML (*.yaml *.yml)"
+badge_style = "color: {0}; border: 1px solid {0}; border-radius: 8px; padding: 2px 10px;"
 
 
 def get(raw: dict, path: str) -> Any:
@@ -92,6 +94,10 @@ def put(raw: dict, path: str, value: Any) -> None:
             raw[part] = {}
         raw = raw[part]
     raw.pop(last, None) if value is None else raw.update({last: value})
+
+
+def address_of(entry: dict) -> str:
+    return str(entry.get("url") or entry.get("autoscript") or "")
 
 
 async def ask_server(address: str) -> dict:
@@ -122,11 +128,7 @@ class ServerWindow(QMainWindow):
         self.setWindowTitle("Workflow server")
         self.setStyleSheet(style)
         self.resize(760, 560)
-        self.badge, self.validity, self.live = (
-            QLabel(),
-            QLabel(wordWrap=True),
-            QLabel(wordWrap=True),
-        )
+        self.badge, self.validity, self.live = QLabel(), QLabel(wordWrap=True), QLabel(wordWrap=True)
         self.show_badge("not running", grey)
         self.files = QComboBox(minimumWidth=240)
         self.files.addItems([path.name for path in sorted(configs.glob("*.yaml"))])
@@ -199,14 +201,7 @@ class ServerWindow(QMainWindow):
         layout.addLayout(main)
         layout.addWidget(parts, 1)
         layout.addWidget(self.validity)
-        layout.addLayout(
-            self.row(
-                self.start_button,
-                self.stop_button,
-                self.badge,
-                self.refresh_button,
-            )
-        )
+        layout.addLayout(self.row(self.start_button, self.stop_button, self.badge, self.refresh_button))
         layout.addWidget(self.live)
         self.setCentralWidget(page)
 
@@ -236,9 +231,7 @@ class ServerWindow(QMainWindow):
 
     def show_badge(self, text: str, colour: str) -> None:
         self.badge.setText(text)
-        self.badge.setStyleSheet(
-            f"color: {colour}; border: 1px solid {colour}; border-radius: 8px; padding: 2px 10px;"
-        )
+        self.badge.setStyleSheet(badge_style.format(colour))
 
     def value(self, path: str, text: str) -> Any:
         text = text.strip()
@@ -257,9 +250,10 @@ class ServerWindow(QMainWindow):
         self.raw, self.reply, self.loading, self.config_path = raw, {}, True, Path(path)
         for key, field in self.fields.items():
             value = get(raw, key)
-            field.setChecked(value is True) if isinstance(field, QCheckBox) else field.setText(
-                "" if value is None else str(value)
-            )
+            if isinstance(field, QCheckBox):
+                field.setChecked(value is True)
+            else:
+                field.setText("" if value is None else str(value))
         self.loading = False
         self.live.clear()
         self.files.setCurrentIndex(self.files.findText(Path(path).name))
@@ -287,14 +281,12 @@ class ServerWindow(QMainWindow):
             return False
 
     def open(self) -> None:
-        path = QFileDialog.getOpenFileName(self, "Open config", str(configs), "YAML (*.yaml *.yml)")[0]
+        path, _ = QFileDialog.getOpenFileName(self, "Open config", str(configs), yaml_files)
         if path:
             self.load(path)
 
     def save(self) -> None:
-        path = QFileDialog.getSaveFileName(self, "Save config", str(self.config_path), "YAML (*.yaml *.yml)")[
-            0
-        ]
+        path, _ = QFileDialog.getSaveFileName(self, "Save config", str(self.config_path), yaml_files)
         if path:
             try:
                 part = Path(path).with_suffix(".part")
@@ -315,8 +307,7 @@ class ServerWindow(QMainWindow):
         for server in self.servers():
             self.microscope.addItem(str(server), server)
         self.microscope.setCurrentIndex(self.microscope.findData(name))
-        entry = self.servers().get(name) or {}
-        self.address.setText(str(entry.get("url") or entry.get("autoscript") or ""))
+        self.address.setText(address_of(self.servers().get(name) or {}))
         self.address.setEnabled(name in self.servers())
 
     def choose_microscope(self, name: str) -> None:
@@ -330,17 +321,16 @@ class ServerWindow(QMainWindow):
         self.set_address(self.microscope.currentData(), text)
         self.show_table()
 
+    def entry_without(self, name: str, *dropped: str) -> dict:
+        return {key: value for key, value in (self.servers().get(name) or {}).items() if key not in dropped}
+
     def set_address(self, name: str, text: str) -> None:
-        entry = {
-            key: value
-            for key, value in (self.servers().get(name) or {}).items()
-            if key not in ("url", "autoscript")
-        }
+        entry = self.entry_without(name, "url", "autoscript")
         entry["url" if "://" in text else "autoscript"] = text.strip()
         self.change("servers", {**self.servers(), name: entry})
 
     def set_enabled(self, name: str, on: bool) -> None:
-        entry = {key: value for key, value in (self.servers().get(name) or {}).items() if key != "enabled"}
+        entry = self.entry_without(name, "enabled")
         self.change("servers", {**self.servers(), name: entry if on else {**entry, "enabled": False}})
         if not on:
             self.release(name)
@@ -362,25 +352,14 @@ class ServerWindow(QMainWindow):
         for row, name in enumerate(names):
             own, server = name in self.servers(), live.get(name, {})
             entry = self.servers().get(name) or {}
-            address = (
-                str(entry.get("url") or entry.get("autoscript") or "")
-                if own
-                else f"{server['address']} ({server['origin']})"
-            )
+            address = address_of(entry) if own else f"{server['address']} ({server['origin']})"
             state = (
                 f"{server['state']}: {server['problem']}"
                 if server.get("problem")
                 else server.get("state", "")
             )
-            for column, text in enumerate(
-                (
-                    str(name),
-                    address,
-                    state,
-                    str(server.get("tools", "")),
-                    ", ".join(server.get("roles") or []),
-                )
-            ):
+            tools, roles = str(server.get("tools", "")), ", ".join(server.get("roles") or [])
+            for column, text in enumerate((str(name), address, state, tools, roles)):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
                 if not (own and column == 1):
@@ -457,20 +436,10 @@ class ServerWindow(QMainWindow):
             return
         self.start_file.parent.mkdir(parents=True, exist_ok=True)
         self.start_file.write_text(self.text(), encoding="utf-8")
-        group = (
-            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-            if os.name == "nt"
-            else {"start_new_session": True}
-        )
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+        script = project / "startup_scripts" / "workflow_server.py"
         self.process = subprocess.Popen(
-            [
-                sys.executable,
-                "-u",
-                str(project / "startup_scripts" / "workflow_server.py"),
-                "--yaml",
-                str(self.start_file),
-                "--stop-with-input",
-            ],
+            [sys.executable, "-u", str(script), "--yaml", str(self.start_file), "--stop-with-input"],
             cwd=project,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             stdin=subprocess.PIPE,
@@ -479,6 +448,7 @@ class ServerWindow(QMainWindow):
             text=True,
             encoding="utf-8",
             errors="replace",
+            start_new_session=os.name != "nt",
             **group,
         )
         self.show_badge("starting", grey)

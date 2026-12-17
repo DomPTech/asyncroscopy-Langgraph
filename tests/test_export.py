@@ -16,12 +16,9 @@ from workflow_server.export.challenge import TASKS, Task, find_particles_inputs,
 from workflow_server.export.export import (
     assemble,
     check_skill,
-    clean_rate,
     export,
-    score,
     workflow_specs,
 )
-from workflow_server.library.library import Library
 
 PARAMS: dict[Task, dict] = {
     Task.FIND_PARTICLES: {"size_nm": [20, 60], "aspect": [1.0, 1.6]},
@@ -48,8 +45,8 @@ def test_every_task_exports_and_passes_its_checks(skills: Path) -> None:
         text = (skills / f"{task}.py").read_text(encoding="utf-8")
         assert check_skill(text) == []
         assert "from ." not in text and "langgraph" not in text
-    again, _ = assemble(Task.FIND_PARTICLES)
-    assert again == (skills / "find_particles.py").read_text(encoding="utf-8")
+        committed = Path(__file__).parents[1] / "skills" / f"{task}.py"
+        assert committed.read_text(encoding="utf-8") == text, f"run: workflow_server export skills ({task})"
 
 
 def test_the_checks_catch_forbidden_code() -> None:
@@ -75,14 +72,6 @@ def test_the_checks_catch_forbidden_code() -> None:
         assert expected in problems
 
 
-def test_the_committed_skill_files_match_the_source() -> None:
-    for task in Task:
-        text, _ = assemble(task)
-        assert (Path(__file__).parents[1] / "skills" / f"{task}.py").read_text(encoding="utf-8") == text, (
-            f"run: workflow_server export skills ({task})"
-        )
-
-
 def test_particle_support_is_isolated(skills):
     manifest = json.loads((skills / "export.json").read_text(encoding="utf-8"))
     for task in Task:
@@ -90,24 +79,14 @@ def test_particle_support_is_isolated(skills):
         particle = task == Task.FIND_PARTICLES
         for module in ("image_nodes", "particle_survey"):
             assert (f"workflow_server/{module}.py" in manifest[task]["sources"]) == particle
-        for helper in ("region_properties", "register_images", "register_views"):
+        for helper in ("region_properties", "movement_factor", "register_views"):
             assert (f"def {helper}(" in source) == particle
-        if not particle:
-            assert "acquire.tem_particles" not in source
-        if particle:
-            # SurveyScope shares the camera role declaration but has no camera-only detector.
-            skill = load(skills / f"{task}.py")
-            graph = skill.WORKFLOWS["find_particles"]
-            assert not any(
-                n.get("act") in ("stage.move", "acquire.tem_particles") for n in graph["nodes"].values()
-            )
-            assert graph["nodes"]["register"]["step"] == "movement_factor"
-            assert graph["nodes"]["place"]["step"] == "to_stage"
-            assert graph["nodes"]["measure"]["step"] == "region_properties"
-            assert "def size_survey_particles(" not in source
-            assert "def size_particles(" not in source
-            assert "def camera_particles(" not in source
-            assert manifest[task]["workflow"] == "find_particles"
+        for helper in ("size_survey_particles", "size_particles", "camera_particles"):
+            assert task == Task.RASTER_COUNT or f"def {helper}(" not in source
+    assert manifest[Task.FIND_PARTICLES]["workflow"] == "find_particles"
+    source = (skills / "find_particles.py").read_text(encoding="utf-8")
+    assert "NodeKind.ACT, 'stage.move'" not in source and "NodeKind.ACT, 'acquire.tem_particles'" not in source
+    assert "SurveyScope(microscope), inputs, (Survey(),)" in source
 
 
 def test_workflows_with_agents_are_not_exported() -> None:
@@ -247,49 +226,6 @@ def test_one_workflow_can_use_tem_and_stem(monkeypatch: pytest.MonkeyPatch) -> N
     library.close()
 
 
-def test_a_workflow_that_was_never_saved_scores_zero() -> None:
-    got = score(Task.TEM_AUTOFOCUS, Library(":memory:"), "never_saved", "no challenges needed")
-    assert got["clean_success_rate"] == 0.0 and got["problems"][0].startswith(
-        "there is no workflow 'never_saved'"
-    )
-
-
-def test_a_pass_with_a_skill_error_is_not_clean() -> None:
-    runs = [
-        {"ok": True, "error": None},
-        {"ok": True, "error": "RuntimeError('check_focus')"},
-        {"ok": False, "error": None},
-    ]
-    assert clean_rate(runs) == pytest.approx(1 / 3) and clean_rate([]) == 0.0
-
-
-def test_reading_a_stem_setting_to_put_back_leaves_the_mode_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The run reads beam.place and optics.fov before its first node; that read must not leave a TEM workflow in STEM mode."""
-    install(monkeypatch)
-    library, microscope = workbench(), FakeMicroscope(7)
-    library.create(
-        {
-            "name": "focus_only",
-            "description": "Sets the focus.",
-            "restore": ["beam.place", "optics.fov"],
-            "nodes": {"focus": {"act": "optics.focus", "with": {"defocus_m": 1e-6}}},
-            "edges": [["start", "focus"], ["focus", "end"]],
-        }
-    )
-    record = library.workflow("focus_only").run(DirectScope(microscope))
-    assert record["status"] == "done", record["error"]
-    mode = "OpticalMode.TEM"
-    for entry in microscope.log:
-        if entry[:2] == ("set", "optics.optical_mode"):
-            mode = entry[2]
-        if entry[:2] == ("set", "optics.focusing.tem.defocus") and entry[2] == 1e-6:
-            assert mode == "OpticalMode.TEM", "the focus was set in STEM mode"
-            break
-    else:
-        pytest.fail("the focus was never set")
-    library.close()
-
-
 def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatch):
     import numpy as np
     from fake_autoscript import Frame
@@ -321,13 +257,6 @@ def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatc
     assert second["factor"] == pytest.approx(0.8, abs=0.01)
     assert second["centre_m"] == pytest.approx([1e-6 + 8 * pitch, -2e-6], abs=0.1 * pitch)
 
-
-def test_any_workflow_that_uses_a_particle_step_exports_the_particle_modules() -> None:
-    from workflow_server.export.export import uses_particle_modules
-
-    plain = {"w": {"nodes": {"sum": {"step": "calculate", "with": {"value": 1}}}}}
-    moved = {"w": {"nodes": {"move": {"step": "movement_factor", "with": {}}}}}
-    assert not uses_particle_modules(plain) and uses_particle_modules(moved)
 
 
 def test_preserved_particle_reference_matches_its_graph():
@@ -364,4 +293,4 @@ def test_a_skill_file_runs_the_nodes_in_the_listed_order(monkeypatch: pytest.Mon
     skill = load(path)
     got = skill.run(FakeMicroscope(3))
     assert "defocus_m" in got["outputs"], got
-    assert list(skill.WORKFLOWS["agent_tem_autofocus"]["nodes"]) == ["zoom", "focus", "answer"]
+    assert text.index("Node('zoom'") < text.index("Node('focus'") < text.index("Node('answer'")

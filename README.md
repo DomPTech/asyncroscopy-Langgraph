@@ -9,6 +9,19 @@ A workflow is a graph of steps. It is stored as JSON in a SQLite database and ru
 - `tool`: any tool of a connected MCP server, named `server.tool`.
 - `agent`: a language model with one skill, a short list of tools and an answer with fixed names and types. Edges can branch on the answer.
 - `workflow`: another whole workflow.
+- `group`: a small workflow written in place, drawn and compiled as a subgraph.
+
+Any node can `map` over a list (one run per item, a LangGraph `Send` each) or `repeat` until a condition holds. Nodes without edges run in the order listed; edges change that where needed:
+
+| edge | means |
+|---|---|
+| `["a", "b"]` | a goes on to b |
+| `{"from": "a", "when": ..., "to": "b", "otherwise": "c"}` | one of two ways |
+| `{"from": "a", "switch": ..., "cases": {...}, "default": ...}` | one of many ways |
+| `{"from": "a", "to": ["b", "c"]}` + `{"from": ["b", "c"], "to": "d"}` | b and c both run, d waits for both |
+| `"max_visits": n` on an edge | the loop limit |
+
+Branches are logical: the microscope is one instrument, so they run one after another in the order written, the same on the server and in an exported skill. The typed form of a workflow is in `graph/ir.py`; `graph/compile.py` lowers it to LangGraph and `export/codegen.py` writes it out as Python.
 
 A workflow without agents runs the same steps every time, without a language model.
 
@@ -130,7 +143,7 @@ workflow_server export skills
 python -m mlm3.skills skills --seeds 5
 ```
 
-The second line is the organisers' scorer; run it in their repository. Each file holds the workflow's JSON, the library's roles, expressions and steps, the direct AutoScript scope and `walk_workflow.Runner`, which runs a workflow without LangGraph. The files are copied together in a fixed order, and nothing in them is written by a model. `skills/export.json` lists the hash of each file and of each source.
+The second line is the organisers' scorer; run it in their repository. Each file holds the workflow written out as plain Python (`workflow_server/export/codegen.py`: one function per workflow and group, its control flow as code, every expression as the same Python the server compiles), and only those definitions from `workflow_server/core` that this code uses (roles, the steps it calls, the direct AutoScript scope and `core/runtime.Run`, which the LangGraph backend uses too). Nothing in them is written by a model. `skills/export.json` lists the hash of each file and of each source. `tests/test_export.py` and `tests/test_shapes.py` check that a skill and the LangGraph run make the same microscope calls, trace and outputs.
 
 - Agents and tools of other servers are refused, because a skill file runs alone.
 - Only a microscope whose server calls itself a twin is accepted.
@@ -161,7 +174,7 @@ The folder has `scorer_output.json`, `skill.py`, `provenance.json`, `README.md` 
 
 ## Let a model write a task workflow
 
-`benchmarks/factory.py` runs the seven-stage factory of OUTLINE.md for a challenge task. A model writes a workflow through the library server, and the factory exports it. The organisers' scorer then checks the file on development seeds, and the factory sends the results back for repair, up to 8 candidates. A candidate that passes every development seed is frozen and scored once on the holdout seeds 101–105. On 15 December the factory's tem_autofocus, written by Gemma 4 31B, passed all five holdout seeds; see `benchmarks/RESULTS.md`.
+`benchmarks/factory.py` runs a seven-stage factory (gather, author, validate, develop, freeze, holdout, record) for a challenge task. A model writes a workflow through the library server, and the factory exports it. The organisers' scorer then checks the file on development seeds, and the factory sends the results back for repair, up to 8 candidates. A candidate that passes every development seed is frozen and scored once on the holdout seeds 101–105. On 15 December the factory's tem_autofocus, written by Gemma 4 31B, passed all five holdout seeds; see `benchmarks/RESULTS.md`.
 
 Each run of the factory writes the development log that the challenge asks for to `benchmarks/logs/factory/<run id>/` (`--log-dir`); this folder is meant to be committed:
 

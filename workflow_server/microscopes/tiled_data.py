@@ -59,8 +59,7 @@ class TiledData:
     def fetch(self, path: str, kind: str) -> bytes:
         """The bytes at path under /api/v1, of the media type kind."""
         headers = {"Accept": kind}
-        secret = self._secret()
-        if secret:
+        if secret := self._secret():
             headers["Authorization"] = f"Apikey {secret}"
         with urlopen(
             Request(f"{self.address}/api/v1/{path}", headers=headers), timeout=self.timeout

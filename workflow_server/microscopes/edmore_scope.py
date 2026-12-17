@@ -14,7 +14,7 @@ from fastmcp import FastMCP
 from ..core.roles import ScopeError
 from ..core.scope import Values
 from .call_mcp_server import Link
-from .mcp_scope import McpScope
+from .mcp_scope import McpScope, wrong_size
 
 EDMORE_TOOLS = {
     "acquire_image": {"size", "exposure_s", "save_tiff"},
@@ -75,13 +75,14 @@ class EdmoreScope(McpScope):
         self.move_both_tilts = self.acts.get("stage.move")
         self.acts.update(
             {
-                "optics.focus": self._set_focus,
-                "optics.intensity": self._set_intensity,
+                "optics.focus": lambda defocus_m: self._act("set_optics", defocus_nm=defocus_m * 1e9),
+                "optics.intensity": lambda intensity: self._act("set_optics", intensity=intensity),
                 "optics.magnification": self._magnify,
                 "optics.fov": self._set_field,
                 "aperture.c2": self._move_aperture,
                 "stage.move": self._move_axes,
-                "beam.blank": self._switch_beam,
+                "beam.blank": lambda blanked: self._act("beam_control", beam_on=not blanked),
+                **{role: partial(self._set_deflector, role) for role in DEFLECTORS},
             }
         )
         self.reads = {
@@ -94,8 +95,6 @@ class EdmoreScope(McpScope):
             "optics.magnification": self._read_magnification,
             "aperture.c2": self._read_aperture,
         }
-        for role in DEFLECTORS:
-            self.acts[role] = partial(self._set_deflector, role)
         if "place_beam" in self.commands:
             self.acts["beam.place"] = self._place_beam_in_stem
         if self.local:
@@ -111,16 +110,7 @@ class EdmoreScope(McpScope):
         return {}
 
     def _status(self) -> dict[str, Any]:
-        """EDMORE's microscope_status."""
         return self.call("microscope_status")
-
-    def _set_focus(self, defocus_m: float) -> Values:
-        """Set the defocus."""
-        return self._act("set_optics", defocus_nm=defocus_m * 1e9)
-
-    def _set_intensity(self, intensity: float) -> Values:
-        """Set the intensity."""
-        return self._act("set_optics", intensity=intensity)
 
     def _set_deflector(self, role: str, **values: float) -> Values:
         """Set the deflector of a role, in its own unit."""
@@ -165,10 +155,6 @@ class EdmoreScope(McpScope):
         x_um, y_um = self._c2_um()
         return {"x_m": x_um * 1e-6, "y_m": y_um * 1e-6}
 
-    def _switch_beam(self, blanked: bool) -> Values:
-        """Blank or unblank the beam."""
-        return self._act("beam_control", beam_on=not blanked)
-
     def _move_axes(self, **axes: float | None) -> Values:
         """Move to the axes given. EDMORE's own tool has no beta tilt, so a move with beta needs asyncroscopy's."""
         if axes["b_rad"] is not None:
@@ -211,10 +197,10 @@ class EdmoreScope(McpScope):
         self.enter("stem")
         return self._act("stem_mode", stem=True, scan_field_nm=fov_m * 1e9)
 
-    def _place_beam_in_stem(self, x: float, y: float) -> Values:
+    def _place_beam_in_stem(self, x: float, y: float) -> None:
         """Switch to STEM and place the beam."""
         self.enter("stem")
-        return self._place_beam(x, y)
+        self._place_beam(x, y)
 
     def _photograph(self, size: int, exposure_s: float) -> Values:
         """Take a camera image. Its raw counts come through a TIFF file on this computer."""
@@ -234,9 +220,7 @@ class EdmoreScope(McpScope):
         if "pixel_size_nm" not in facts:
             raise ScopeError(NOT_IMAGING)
         if image.shape != (size, size):
-            raise ScopeError(
-                f"asked for {size} x {size} pixels, but the camera gave {' x '.join(map(str, image.shape))}"
-            )
+            raise wrong_size(size, "the camera gave", image.shape)
         written = re.search(r"<PixelSize>\s*<X>([^<]+)</X>", about)
         return {
             "image": image,

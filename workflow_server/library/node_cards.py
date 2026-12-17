@@ -72,28 +72,16 @@ def node_to_copy(kind: str, name: str, takes: Rules, short: bool) -> Reply:
     return {kind: name, "with": shown} if shown else {kind: name}
 
 
-def optional(takes: Rules, short: bool) -> list[str] | dict[str, str]:
-    """The inputs that have a default and are not left out of the node: names when short, else rules."""
-    left = {key: describe(rule) for key, rule in takes.items() if "default" in rule and key not in wired()}
-    return list(left) if short else left
-
-
-def gives(rules: Rules, short: bool) -> list[str] | dict[str, str]:
-    """The outputs: names when short, else rules."""
-    return list(rules) if short else ports(rules)
-
-
-def role_card(role: Role, short: bool = False) -> Reply:
-    """The card of a role: its act node, its read node, or both."""
-    card: Reply = {"role": role.name, "does": role.doc}
-    if role.can_act:
-        card["node"] = node_to_copy("act", role.name, role.sets, short)
-        card["optional"] = optional(role.sets, short)
-        card["gives"] = gives(role.outputs(False), short)
-    if role.can_read:
-        card["read_node"] = {"read": role.name}
-        card["read_gives"] = gives(role.outputs(True), short)
-    return filled(card)
+def node_fields(kind: str, name: str, takes: Rules, outputs: Rules, short: bool) -> Reply:
+    """The node to copy, the inputs it may leave out and the outputs it gives: names when short, else rules."""
+    optional = {
+        key: describe(rule) for key, rule in takes.items() if "default" in rule and key not in wired()
+    }
+    return {
+        "node": node_to_copy(kind, name, takes, short),
+        "optional": list(optional) if short else optional,
+        "gives": list(outputs) if short else ports(outputs),
+    }
 
 
 def filled(card: Reply) -> Reply:
@@ -101,35 +89,37 @@ def filled(card: Reply) -> Reply:
     return {key: value for key, value in card.items() if value not in ([], {})}
 
 
+def role_card(role: Role, short: bool = False) -> Reply:
+    """The card of a role: its act node, its read node, or both."""
+    card: Reply = {"role": role.name, "does": role.doc}
+    if role.can_act:
+        card |= node_fields("act", role.name, role.sets, role.outputs(False), short)
+    if role.can_read:
+        card["read_node"] = {"read": role.name}
+        card["read_gives"] = list(role.outputs(True)) if short else ports(role.outputs(True))
+    return filled(card)
+
+
 def step_card(name: str, short: bool = False) -> Reply:
     """The card of a step."""
     step = steps[name]
     return filled(
-        {
-            "step": name,
-            "does": step.doc,
-            "node": node_to_copy("step", name, step.inputs, short),
-            "optional": optional(step.inputs, short),
-            "gives": gives(step.outputs, short),
-        }
+        {"step": name, "does": step.doc, **node_fields("step", name, step.inputs, step.outputs, short)}
     )
+
+
+tool_gives: Rules = {
+    "value": {"doc": "what the tool returns"},
+    "images": {"doc": "the pictures it returns, drawn for the eye"},
+}
 
 
 def tool_card(card: Card, connected: set[str] | None, short: bool = False) -> Reply:
     """The card of a connected tool, and whether its server is connected now."""
-    takes = tool_inputs(card)
     shown = {
         "tool": card["name"],
         "does": card["description"][:600],
-        "node": node_to_copy("tool", card["name"], takes, short),
-        "optional": optional(takes, short),
-        "gives": gives(
-            {
-                "value": {"doc": "what the tool returns"},
-                "images": {"doc": "the pictures it returns, drawn for the eye"},
-            },
-            short,
-        ),
+        **node_fields("tool", card["name"], tool_inputs(card), tool_gives, short),
     }
     if card["role"]:
         shown["same_as_role"] = card["role"]
@@ -184,17 +174,12 @@ def history(found: dict[str, Any]) -> str:
     return text + (f"; last failure: {failed[-1][2:300]}" if failed else "")
 
 
-def needed_servers(needs: set[str], outside: set[str]) -> list[str]:
-    """The servers a workflow needs connected: "microscope" for its roles, and the server of each tool node."""
-    return sorted({tool.split(".", 1)[0] for tool in outside} | ({"microscope"} if needs else set()))
-
-
 def tested(library: Library, name: str) -> str:
     """In one line: how this version was proven, and how its runs went on each twin or microscope."""
-    proof = proven(library, name) if library.proof(name) else ""
     ran = tests(library, name)
-    if not proof:
+    if not library.proof(name):
         return f"a draft: {ran}"
+    proof = proven(library, name)
     return proof if ran.startswith("this version has not run") else f"{proof}; {ran}"
 
 
@@ -220,7 +205,10 @@ def entry_card(library: Library, row: Row, here: Here) -> Reply:
     except (KeyError, ValueError) as problem:
         card.update(can_run=False, tested=say(problem))
         return card
-    card["servers"] = needed_servers(needs, outside)
+    # the servers it needs connected: "microscope" for its roles, and the server of each tool node
+    card["servers"] = sorted(
+        {tool.split(".", 1)[0] for tool in outside} | ({"microscope"} if needs else set())
+    )
     if agents:
         card["agents"] = agents
     if here:

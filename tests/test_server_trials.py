@@ -1,8 +1,8 @@
 import anyio
-from scipy import ndimage
 import pytest
 from conftest import BenchScope
 from fastmcp import Client
+from scipy import ndimage
 from test_nodes import analysis_server, chain, free_port, listen
 
 from workflow_server.core.roles import ScopeError

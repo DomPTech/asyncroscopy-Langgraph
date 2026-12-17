@@ -22,12 +22,12 @@ def load(label):
 
 def capture(m, skills, folder, label, params, truth):
     skill = load(label)
-    runner = getattr(skill, "SurveyRunner", skill.Runner)
+    runner = skill.Run
     original = runner.call
     records = []
 
-    def observed(self, owner, name, node, args):
-        result = original(self, owner, name, node, args)
+    def observed(self, node, args):
+        result, name = original(self, node, args), node.name
         if name in ("scan", "ref", "pr", "tem", "sx", "sy", "ti", "sc"):
             frame = f"{label}-{len(records)}.npy"
             np.save(folder / frame, result["image"])

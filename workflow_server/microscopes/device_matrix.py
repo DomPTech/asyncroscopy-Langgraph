@@ -42,20 +42,19 @@ def survey(config: str | Path) -> Survey:
         for run in library.runs(limit=1000):
             if run["bench"] == found.bench:
                 latest.setdefault(run["workflow"], run)
+        model = settings.agent.model
         for row in drafts.all():
             workflow = drafts.workflow(row["name"])
-            run = latest.get(row["name"])
+            run, digest = latest.get(row["name"]), workflow.hash()
             found.workflows[row["name"]] = {
                 "roles": sorted(workflow.roles()),
-                "why_not": why_not(workflow, scope, settings.agent.model)
-                if scope.microscope
-                else found.problem,
-                "hash": workflow.hash(),
+                "why_not": why_not(workflow, scope, model) if scope.microscope else found.problem,
+                "hash": digest,
                 "run": run
                 and {
                     "status": str(run["status"]),
                     "seconds": run["seconds"],
-                    "same_workflow": run["hash"] == workflow.hash(),
+                    "same_workflow": run["hash"] == digest,
                     "run_id": run["run_id"],
                 },
             }

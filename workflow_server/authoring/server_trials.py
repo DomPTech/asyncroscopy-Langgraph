@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.expressions import evaluate, references
+from ..core.runtime import Names, RunStatus, TraceEntry
 from ..core.scope import plain
-from ..core.walk_workflow import Names, RunStatus, TraceEntry
 from ..graph.graph import Entry
 from ..library.library import Verdict
 from ..library.node_cards import Reply, say

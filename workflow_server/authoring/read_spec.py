@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from ..core.expressions import is_expression, parse
-from ..core.walk_workflow import Spec
+from ..graph.ir import Spec
 
 structured = ("inputs", "nodes", "edges", "outputs", "restore", "answer", "tools")
 
@@ -100,7 +100,6 @@ def lower_ends(edge: Any) -> Any:
     """An edge with START and END in lowercase, as the format wants."""
 
     def place(value: Any) -> Any:
-        """value in lowercase when it is START or END."""
         return value.lower() if value in ("START", "END") else value
 
     if isinstance(edge, list):
@@ -130,8 +129,7 @@ def plain_braces(value: Any) -> Any:
 def read_spec(spec: Any, name: str) -> Spec:
     """The spec as a model sent it, with the slips repaired that have only one meaning. Other slips raise ValueError."""
     spec = unpack(spec, "spec")
-    if spec is None:
-        spec = {}
+    spec = {} if spec is None else spec
     if not isinstance(spec, dict):
         raise ValueError(f"spec must be an object, not {type(spec).__name__}")
     spec = {key: unpack(value, key) if key in structured else value for key, value in spec.items()}

@@ -95,7 +95,7 @@ Send guide as short Markdown: when to use the workflow, what each input means in
 
 ## More parts
 
-Read a part when the task needs it: view_workflow with name write_a_workflow and part loop (a whole loop that tries focus values), prove (make a run fail when its result is wrong), images (compare images, image_shift, particles, waits) or agents (write an agent and use it in a node).
+Read a part when the task needs it: view_workflow with name write_a_workflow and part loop (a focus sweep), shapes (fork, switch, map, group), prove (make a run fail when its result is wrong), images (compare images, image_shift, particles, waits) or agents (write an agent and use it in a node).
 
 <!-- The parts below are read one at a time. -->
 
@@ -165,3 +165,11 @@ An agent is a language model that does one narrow task with its own skill and on
 ```
 
 Use it as {"agent": "focus_judge", "with": {"image": "{shot.image}"}}, then {"from": "judge", "when": "judge.good_enough", "to": "end", "otherwise": "focus", "max_visits": 5}. skill is the know-how, in Markdown. tools may hold roles, connected tools, workflows and agents. model can name another model, such as a fine-tuned one.
+
+## Shapes
+
+- {"from": "a", "switch": "a.value", "cases": {"low": "b", "high": "c"}, "default": "d"} chooses by the value. Write true, false and numbers as text: {"true": "b"}.
+- {"from": "a", "to": ["b", "c"]} and {"from": ["b", "c"], "to": "d"}: after a, b and c both run, and d runs when both are done. Use it for measurements that do not need each other, such as one along x and one along y. A branch is one node (use a group for more) and cannot read the other branch. They run one after the other, in the order listed.
+- "map": "{grid.points}", "as": "point" on a node runs it once per item, with {point} the item. It gives all, every result, and count.
+- "repeat": {"until": "found.ok", "max": 5} on a node runs it again until the condition holds; at max the run fails.
+- {"group": {"nodes": {...}, "outputs": {...}}, "with": {"k": 3}} is a small workflow in place: {inputs.k} is what with gives it, and it cannot read the nodes around it.

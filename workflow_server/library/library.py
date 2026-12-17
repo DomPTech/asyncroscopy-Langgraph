@@ -12,10 +12,11 @@ from typing import Any
 
 import numpy as np
 
-from ..core.roles import TextEnum
+from ..core.roles import NodeKind, TextEnum
+from ..core.runtime import RunRecord, RunStatus
 from ..core.scope import plain
-from ..core.walk_workflow import NodeKind, RunRecord, RunStatus, Spec, same_spec
 from ..graph.graph import SKILL, Entry, Shelf, entry, name_rule
+from ..graph.ir import Spec, same_spec
 from .search import common, words
 
 shipped = Path(__file__).parent / "workflows"
@@ -57,6 +58,15 @@ class Verdict:
     score: float = 0.0
     problems: list[str] = field(default_factory=list)  # why it could not be judged at all
 
+    @classmethod
+    def load(cls, text: str) -> "Verdict":
+        """A verdict kept as JSON."""
+        return cls(**json.loads(text))
+
+    def count(self, key: str) -> int:
+        """How many runs have key set."""
+        return sum(bool(run[key]) for run in self.runs)
+
     @property
     def proven(self) -> bool:
         """Whether the verdict proves the workflow: a clean pass on enough seeds."""
@@ -66,8 +76,10 @@ class Verdict:
         """The verdict in one line."""
         if self.problems:
             return f"could not be judged on {self.bench}: {'; '.join(self.problems)}"
-        passed, clean = sum(run["passed"] for run in self.runs), sum(run["clean"] for run in self.runs)
-        return f"{passed}/{len(self.runs)} seeds passed, {clean} of them without a skill error, on {self.bench}; score {self.score:.3f}"
+        return (
+            f"{self.count('passed')}/{len(self.runs)} seeds passed, {self.count('clean')} of them without a skill error, "
+            f"on {self.bench}; score {self.score:.3f}"
+        )
 
     def rank(self) -> tuple[int, int, int, bool, float]:
         """Larger is better: clean passes, then passes, then runs that finished, then whether it moved anything, then how near it came."""
@@ -75,9 +87,9 @@ class Verdict:
             return (0, 0, -1, False, float("-inf"))
         misses = [run["miss"] for run in self.runs if run.get("miss") is not None]
         return (
-            sum(run["clean"] for run in self.runs),
-            sum(run["passed"] for run in self.runs),
-            sum(not run["error"] for run in self.runs),
+            self.count("clean"),
+            self.count("passed"),
+            len(self.runs) - self.count("error"),
             not self.still(),
             -sum(misses) / len(misses) if misses else float("-inf"),
         )
@@ -94,9 +106,9 @@ class Verdict:
         for run in self.runs:
             far = f", {run['miss']:.3g} times the limit" if run.get("miss") is not None else ""
             measured = f", measured {json.dumps(run['measured'])}" if run.get("measured") else ""
+            error = f", error: {run['error'][:300]}" if run["error"] else ""
             lines.append(
-                f"seed {run['seed']}: {'passed' if run['passed'] else 'FAILED'}{far}{measured}"
-                + (f", error: {run['error'][:300]}" if run["error"] else "")
+                f"seed {run['seed']}: {'passed' if run['passed'] else 'FAILED'}{far}{measured}{error}"
             )
         if self.still():
             lines.append(
@@ -158,6 +170,11 @@ def in_new_order(old: dict[str, Any], sent: dict[str, Any], merged: dict[str, An
     return merged
 
 
+def loaded(row: Row, *keys: str) -> Row:
+    """The row with the JSON of each of keys read."""
+    return {**row, **{key: json.loads(row[key]) for key in keys}}
+
+
 class Library:
     """The workflows that have been proven to work, with their runs, proofs and the tries that failed.
 
@@ -193,6 +210,11 @@ class Library:
         with self.lock:
             return [dict(row) for row in self.db.execute(query, values).fetchall()]
 
+    def write(self, query: str, values: tuple | list = (), many: bool = False) -> None:
+        """Make one change, or one change per row of values with many, in a transaction."""
+        with self.lock, self.db:
+            (self.db.executemany if many else self.db.execute)(query, values)
+
     def seed(self) -> None:
         """Admit each shipped workflow whose proof in proofs.json still matches it, with the workflows it uses.
 
@@ -213,8 +235,7 @@ class Library:
                     and not self.held(name, found["hash"], deleted_only=before_proofs)
                 ):
                     self.admit(source, name, Verdict(**found["verdict"]))
-            with self.lock, self.db:
-                self.db.execute("pragma user_version=1")
+            self.write("pragma user_version=1")
         finally:
             source.close()
 
@@ -235,7 +256,7 @@ class Library:
         found = self.rows(query, (name, version) if version else (name,))
         if not found or (found[0]["deleted"] and not version):
             return None
-        return {**found[0], "spec": json.loads(found[0]["spec"])}
+        return loaded(found[0], "spec")
 
     def spec(self, name: str) -> Spec | None:
         """The spec of the newest version of name, or None."""
@@ -253,13 +274,9 @@ class Library:
 
     def all(self) -> list[Row]:
         """The newest served version of every workflow that is not deleted, by name."""
-        return [
-            {**row, "spec": json.loads(row["spec"])}
-            for row in self.rows(
-                f"select * from versions v where deleted=0 and {self.served('v')} "
-                f"and version=(select max(version) from versions w where w.name=v.name and {self.served('w')}) order by name"
-            )
-        ]
+        newest = f"(select max(version) from versions w where w.name=v.name and {self.served('w')})"
+        query = f"select * from versions v where deleted=0 and {self.served('v')} and version={newest} order by name"
+        return [loaded(row, "spec") for row in self.rows(query)]
 
     def record(self, name: str) -> dict[str, Any]:
         """How the runs of the newest version of name went, in all and on each bench."""
@@ -290,10 +307,8 @@ class Library:
 
     def tools(self) -> dict[str, Spec]:
         """The cards of every known connected tool, by name."""
-        return {
-            row["name"]: json.loads(row["card"])
-            for row in self.home.rows("select name, card from tools order by name")
-        }
+        found = self.home.rows("select name, card from tools order by name")
+        return {row["name"]: json.loads(row["card"]) for row in found}
 
     def save_tools(self, server: str, cards: dict[str, Spec]) -> None:
         """Replace the tool cards of server."""
@@ -306,18 +321,16 @@ class Library:
 
     def vectors(self, model: str) -> dict[str, tuple[str, np.ndarray]]:
         """The kept search vectors of model, by item, with the hash of the text each was made from."""
-        return {
-            row["item"]: (row["hash"], np.frombuffer(row["vector"], np.float32))
-            for row in self.home.rows("select item, hash, vector from vectors where model=?", (model,))
-        }
+        found = self.home.rows("select item, hash, vector from vectors where model=?", (model,))
+        return {row["item"]: (row["hash"], np.frombuffer(row["vector"], np.float32)) for row in found}
 
     def save_vectors(self, model: str, rows: list[tuple[str, str, bytes]]) -> None:
         """Keep search vectors of model, as rows of item, text hash and vector bytes."""
-        with self.home.lock, self.home.db:
-            self.home.db.executemany(
-                "insert or replace into vectors values(?,?,?,?)",
-                [(item, model, text_hash, vector) for item, text_hash, vector in rows],
-            )
+        self.home.write(
+            "insert or replace into vectors values(?,?,?,?)",
+            [(item, model, text_hash, vector) for item, text_hash, vector in rows],
+            many=True,
+        )
 
     def history(self, name: str) -> dict[str, Any] | None:
         """The runs of a .md skill, from its timeline: how many, and the latest lines. None when name is no skill here."""
@@ -398,9 +411,7 @@ class Library:
 
     def free_name(self, name: str) -> str:
         """The first name_2, name_3, ... that no workflow here has ever used."""
-        used = {row["name"] for row in self.rows("select distinct name from versions")} | {
-            row["name"] for row in self.all()
-        }
+        used = {row["name"] for row in [*self.rows("select distinct name from versions"), *self.all()]}
         count = 2
         while f"{name[:60]}_{count}" in used:
             count += 1
@@ -435,11 +446,10 @@ class Library:
         users = [row["name"] for row in self.parents(name)]
         if users:
             raise ValueError(f"{name} is used by {', '.join(users)}")
-        with self.lock, self.db:
-            self.db.execute(
-                "update versions set deleted=1 where name=? and version=(select max(version) from versions where name=?)",
-                (name, name),
-            )
+        self.write(
+            "update versions set deleted=1 where name=? and version=(select max(version) from versions where name=?)",
+            (name, name),
+        )
         return {"name": name, "deleted": True}
 
     def _store(self, workflow: Entry, guide: str, author: Author, request: str) -> dict[str, Any]:
@@ -455,41 +465,28 @@ class Library:
             made = {"name": workflow.name, "version": last + 1, "hash": workflow.hash()}
             self.db.execute(
                 "insert into versions values(?,?,?,?,?,?,?,?,0)",
-                (
-                    workflow.name,
-                    last + 1,
-                    made["hash"],
-                    json.dumps(workflow.spec),
-                    guide,
-                    author,
-                    request,
-                    time.time(),
-                ),
+                (*made.values(), json.dumps(workflow.spec), guide, author, request, time.time()),
             )
         return made
 
     def save_run(self, record: RunRecord) -> None:
         """Keep the record of a run."""
-        columns = "run_id, workflow, hash, backend, inputs, outputs, status, error, started, seconds, role_calls, trace, bench"
-        values = [
-            record["run_id"],
-            record["workflow"],
-            record["hash"],
-            record["backend"],
-            json.dumps(plain(record["inputs"], None)),
-            json.dumps(plain(record["outputs"], None)),
-            record["status"],
-            record["error"],
-            record["started"],
-            record.get("seconds"),
-            record.get("role_calls"),
-            json.dumps(record.get("trace", [])),
-            record.get("bench") or "",
-        ]
-        with self.home.lock, self.home.db:
-            self.home.db.execute(
-                f"insert or replace into runs({columns}) values({','.join('?' * len(values))})", values
-            )
+        row = {key: record[key] for key in ("run_id", "workflow", "hash", "backend")}
+        row |= {
+            "inputs": json.dumps(plain(record["inputs"], None)),
+            "outputs": json.dumps(plain(record["outputs"], None)),
+            "status": record["status"],
+            "error": record["error"],
+            "started": record["started"],
+            "seconds": record.get("seconds"),
+            "role_calls": record.get("role_calls"),
+            "trace": json.dumps(record.get("trace", [])),
+            "bench": record.get("bench") or "",
+        }
+        self.home.write(
+            f"insert or replace into runs({', '.join(row)}) values({','.join('?' * len(row))})",
+            list(row.values()),
+        )
 
     def save_progress(self, run_id: str, trace: list, seconds: float) -> None:
         """Keep the trace of a run that is still going, and the time it was last heard from."""
@@ -521,8 +518,7 @@ class Library:
         if run["status"] != RunStatus.DONE:
             raise ValueError(f"run {run_id} ended {run['status']}; only a run that finished can be checked")
         checked = person.strip() + (f": {note.strip()}" if note.strip() else "")
-        with self.home.lock, self.home.db:
-            self.home.db.execute("update runs set checked=? where run_id=?", (checked, run_id))
+        self.home.write("update runs set checked=? where run_id=?", (checked, run_id))
         return {key: run[key] for key in ("run_id", "workflow", "hash", "bench")} | {"checked": checked}
 
     def runs(self, workflow: str | None = None, limit: int = 20) -> list[Row]:
@@ -532,10 +528,7 @@ class Library:
             query + ("where workflow=? " if workflow else "") + "order by started desc limit ?",
             (workflow, limit) if workflow else (limit,),
         )
-        return [
-            {**row, "inputs": json.loads(row["inputs"]), "outputs": json.loads(row["outputs"])}
-            for row in found
-        ]
+        return [loaded(row, "inputs", "outputs") for row in found]
 
     def versions(self, name: str) -> list[Row]:
         """The latest 20 versions that were saved here, newest first."""
@@ -557,20 +550,17 @@ class Library:
         found = self.home.rows("select * from runs where run_id=?", (run_id,))
         if not found:
             raise KeyError(f"there is no run {run_id!r}")
-        return {**found[0], **{key: json.loads(found[0][key]) for key in ("inputs", "outputs", "trace")}}
+        return loaded(found[0], "inputs", "outputs", "trace")
 
     def add_lesson(self, workflow: str, problem: str, fix: str) -> None:
         """Keep a lesson: a problem and the fix that a run confirmed. A lesson kept before is not kept again."""
         if not problem.strip() or not fix.strip():
             raise ValueError("a lesson needs a problem and the fix that a run confirmed")
-        with self.home.lock, self.home.db:
-            if not self.home.db.execute(
-                "select 1 from lessons where workflow=? and problem=? and fix=?", (workflow, problem, fix)
-            ).fetchone():
-                self.home.db.execute(
-                    "insert into lessons(workflow, problem, fix, created) values(?,?,?,?)",
-                    (workflow, problem, fix, time.time()),
-                )
+        self.home.write(
+            "insert into lessons(workflow, problem, fix, created) select ?,?,?,? "
+            "where not exists(select 1 from lessons where workflow=? and problem=? and fix=?)",
+            (workflow, problem, fix, time.time(), workflow, problem, fix),
+        )
 
     def lessons(self, workflow: str = "", text: str = "") -> list[Row]:
         """The 10 newest lessons, for one workflow or all, that share a word with text when text is given."""
@@ -589,50 +579,29 @@ class Library:
         if not verdict.proven:
             raise ValueError(f"{name} is not proven: {verdict.summary()}")
         members = {one.name: one for one in source.workflow(name).check().tree() if source.latest(one.name)}
-        self._refuse_changed_in_use(members)
-        stored = []
+        served = {member: (self.latest(member) or {}).get("hash") for member in members}
         for member, one in members.items():
-            now = self.latest(member)
-            if not now or now["hash"] != one.hash():
-                row = source.latest(member)
-                self._store(one, row["guide"], Author(row["author"]), row["request"] or "")
-                stored.append(member)
-            self._add_proof(member, one.hash(), name, verdict)
-        return stored
-
-    def _refuse_changed_in_use(self, members: dict[str, Entry]) -> None:
-        """Refuse members that differ from the proven version that other workflows here use."""
-        for member, one in members.items():
-            now = self.latest(member)
-            if not now or now["hash"] == one.hash():
+            if served[member] in (None, one.hash()):
                 continue
             users = [row["name"] for row in self.parents(member) if row["name"] not in members]
             if users:
                 raise ValueError(
                     f"{member} differs from the proven version that {', '.join(users)} use. Save the change under a new name"
                 )
-
-    def _add_proof(self, name: str, workflow_hash: str, via: str, verdict: Verdict) -> None:
-        """Keep the proof that verdict gives this version of name, as a member of the workflow via."""
-        with self.home.lock, self.home.db:
-            self.home.db.execute(
-                "insert or replace into proofs values(?,?,?,?,?,?,?)",
-                (
-                    name,
-                    workflow_hash,
-                    via,
-                    verdict.task,
-                    verdict.bench,
-                    json.dumps(asdict(verdict)),
-                    time.time(),
-                ),
-            )
+        stored = []
+        for member, one in members.items():
+            if served[member] != one.hash():
+                row = source.latest(member)
+                self._store(one, row["guide"], Author(row["author"]), row["request"] or "")
+                stored.append(member)
+            proof = (member, one.hash(), name, verdict.task, verdict.bench, json.dumps(asdict(verdict)))
+            self.home.write("insert or replace into proofs values(?,?,?,?,?,?,?)", (*proof, time.time()))
+        return stored
 
     def demote(self, name: str) -> list[str]:
         """Take away every proof that workflow name earned. Returns the workflows this library no longer serves."""
         before = {row["name"] for row in self.all()}
-        with self.home.lock, self.home.db:
-            self.home.db.execute("delete from proofs where via=?", (name,))
+        self.home.write("delete from proofs where via=?", (name,))
         return sorted(before - {row["name"] for row in self.all()})
 
     def proof(self, name: str) -> Row | None:
@@ -643,17 +612,13 @@ class Library:
             now_hash = self.workflow(name).hash() if self.latest(name) else ""
         except (KeyError, ValueError):
             return None
-        found = (
-            self.home.rows(
-                "select via, task, bench, verdict from proofs where name=? and hash=? order by via=name desc",
-                (name, now_hash),
-            )
-            if now_hash
-            else []
+        found = now_hash and self.home.rows(
+            "select via, task, bench, verdict from proofs where name=? and hash=? order by via=name desc",
+            (name, now_hash),
         )
         if not found:
             return None
-        verdict = Verdict(**json.loads(found[0]["verdict"]))
+        verdict = Verdict.load(found[0]["verdict"])
         return {
             "task": verdict.task,
             "bench": verdict.bench,
@@ -666,7 +631,7 @@ class Library:
         served = {row["name"]: row["hash"] for row in self.all()}
         rows = self.home.rows("select name, hash, verdict from proofs where task=? and via=name", (task,))
         found = [
-            {"name": row["name"], "verdict": Verdict(**json.loads(row["verdict"]))}
+            {"name": row["name"], "verdict": Verdict.load(row["verdict"])}
             for row in rows
             if served.get(row["name"]) == row["hash"]
         ]
@@ -674,19 +639,12 @@ class Library:
 
     def add_trial(self, source: "Library", name: str, verdict: Verdict) -> None:
         """Keep a try that did not prove itself: what it was and what the judge found. It is a note, not a workflow."""
-        row = source.latest(name)
-        with self.home.lock, self.home.db:
-            self.home.db.execute(
-                "insert into trials(task, workflow, hash, spec, verdict, created) values(?,?,?,?,?,?)",
-                (
-                    verdict.task,
-                    name,
-                    row["hash"] if row else "",
-                    json.dumps(row["spec"] if row else None),
-                    json.dumps(asdict(verdict)),
-                    time.time(),
-                ),
-            )
+        row = source.latest(name) or {"hash": "", "spec": None}
+        trial = (verdict.task, name, row["hash"], json.dumps(row["spec"]), json.dumps(asdict(verdict)))
+        self.home.write(
+            "insert into trials(task, workflow, hash, spec, verdict, created) values(?,?,?,?,?,?)",
+            (*trial, time.time()),
+        )
 
     def tries(self, task: str, name: str) -> list[tuple[Spec, Verdict]]:
         """Each failed try at task that was saved as workflow name, oldest first, as it was written."""
@@ -694,7 +652,7 @@ class Library:
             "select spec, verdict from trials where task=? and workflow=? and spec!='null' order by id",
             (task, name),
         )
-        return [(json.loads(row["spec"]), Verdict(**json.loads(row["verdict"]))) for row in found]
+        return [(json.loads(row["spec"]), Verdict.load(row["verdict"])) for row in found]
 
     def trials(self, task: str = "", text: str = "", most: int = 3) -> list[Row]:
         """The latest tries that failed, for task or with words of text, newest first."""
@@ -705,10 +663,9 @@ class Library:
         wanted = set(words(text)) - common
         tries = []
         for row in found:
-            spec, verdict = json.loads(row["spec"]), Verdict(**json.loads(row["verdict"]))
-            if wanted and not wanted & set(
-                words(f"{row['task']} {row['workflow']} {(spec or {}).get('description', '')}")
-            ):
+            spec, verdict = json.loads(row["spec"]), Verdict.load(row["verdict"])
+            about = f"{row['task']} {row['workflow']} {(spec or {}).get('description', '')}"
+            if wanted and not wanted & set(words(about)):
                 continue
             tries.append(
                 {
@@ -744,11 +701,8 @@ class Drafts(Library):
     @classmethod
     def beside(cls, library: Library, shipped: bool = False) -> "Drafts":
         """The drafts that the MCP server keeps in a file next to the library, so they last until they are proven."""
-        return cls(
-            library,
-            ":memory:" if library.path == ":memory:" else Path(library.path).with_suffix(".drafts.db"),
-            shipped,
-        )
+        memory = library.path == ":memory:"
+        return cls(library, ":memory:" if memory else Path(library.path).with_suffix(".drafts.db"), shipped)
 
     def served(self, alias: str) -> str:
         """Drafts serves every version, proven or not."""
@@ -781,20 +735,15 @@ class Drafts(Library):
                 self._store(entry(spec, book).check(), guide, Author.SHIPPED, "")
 
     def add_skills(self, cards: list[dict[str, Any]], broken: dict[str, str] | None = None) -> list[str]:
-        """Make the skill drafts match the skill files, one caller at a time. Give why each skill was left out."""
+        """Make the skill drafts match the skill files, one caller at a time: store new specs and drop skills whose
+        file is gone. Drafts of the broken files stay as they were. Give why each skill was left out."""
         with self.skills_lock:
-            return self._add_skills(cards, broken)
-
-    def _add_skills(self, cards: list[dict[str, Any]], broken: dict[str, str] | None = None) -> list[str]:
-        """Make the skill drafts match the files: store new specs and drop skills whose file is gone.
-
-        Drafts of the broken files stay as they were. Give why each skill that stayed out was left out."""
-        self.skill_cards = {str(card["spec"].get("name", "")): card for card in cards}
-        self.broken_skills = dict(broken or {})
-        problems = {name: f"skill {why}" for name, why in self.broken_skills.items()}
-        self._store_skills(problems)
-        self._drop_gone_skills(problems)
-        return [problems[name] for name in sorted(problems)]
+            self.skill_cards = {str(card["spec"].get("name", "")): card for card in cards}
+            self.broken_skills = dict(broken or {})
+            problems = {name: f"skill {why}" for name, why in self.broken_skills.items()}
+            self._store_skills(problems)
+            self._drop_gone_skills(problems)
+            return [problems[name] for name in sorted(problems)]
 
     def _store_skills(self, problems: dict[str, str]) -> None:
         """Store each skill spec that changed, and put the reason in problems for each one left out.
