@@ -1,5 +1,6 @@
 """The standalone skill files: their checks, that they run without the framework, and that they behave like the library."""
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +59,18 @@ def test_the_committed_skill_files_match_the_source() -> None:
         assert (Path(__file__).parents[1] / "skills" / f"{task}.py").read_text(encoding="utf-8") == text, f"run: workflow_server export skills ({task})"
 
 
+def test_particle_support_is_isolated(skills):
+    manifest = json.loads((skills / "export.json").read_text(encoding="utf-8"))
+    for task in Task:
+        source = (skills / f"{task}.py").read_text(encoding="utf-8")
+        particle = task == Task.FIND_PARTICLES
+        for module in ("particle_scope", "particle_survey", "tem_camera"):
+            assert (f"workflow_server/{module}.py" in manifest[task]["sources"]) == particle
+        for helper in ("movement_factor", "camera_particles", "scan_metadata", "register_views"):
+            assert (f"def {helper}(" in source) == particle
+        assert ("acquire.tem_particles" in source) == particle
+
+
 def test_workflows_with_agents_are_not_exported() -> None:
     library = Library(":memory:")
     with pytest.raises(ValueError, match="agent"):
@@ -92,8 +105,12 @@ fake_autoscript.install(pytest.MonkeyPatch())
 spec = importlib.util.spec_from_file_location('skill', {str(skills / 'find_particles.py')!r})
 skill = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(skill)
-out = skill.run(fake_autoscript.FakeMicroscope(5), size_nm=[20, 60], aspect=[1.0, 1.6])
+m = fake_autoscript.FakeMicroscope(5)
+# The fake starts at 100 kx with a 0.2 um camera field. Use a field comparable to the survey.
+m.optics.magnification.value = fake_autoscript.Step(5000)
+out = skill.run(m, size_nm=[20, 60], aspect=[1.0, 1.6])
 assert len(out['positions_nm']) > 3, out
+assert out['outputs']['metadata']['survey_mode'] == 'TEM_STEM'
 assert not [name for name in sys.modules if name.split('.')[0] in ('workflow_server', 'langgraph')]
 print('ok', len(out['positions_nm']))
 """
@@ -116,7 +133,10 @@ def test_a_skill_makes_the_same_calls_as_the_library(task: Task, skills: Path, m
     boundary = TASKS[task]
     library = Library(":memory:")
     graph_scope = FakeMicroscope(7)
-    record = library.workflow(boundary.workflow).run(DirectScope(graph_scope), boundary.inputs(PARAMS.get(task, {})))
+    inputs = boundary.inputs(PARAMS.get(task, {}))
+    if task == Task.FIND_PARTICLES:
+        inputs["mode"] = "TEM_STEM"
+    record = library.workflow(boundary.workflow).run(DirectScope(graph_scope), inputs)
     library.close()
     file_scope = FakeMicroscope(7)
     skill = load(skills / f"{task}.py")
@@ -132,3 +152,35 @@ def test_a_skill_makes_the_same_calls_as_the_library(task: Task, skills: Path, m
         assert {key: value for key, value in got.items() if key not in ("outputs", "seconds", "role_calls")} == boundary.result(record["outputs"])
     else:
         assert error == f"{boundary.workflow} {record['status']}: {record['error']}"
+
+
+def test_export_tracks_one_frame_per_call_with_no_stage_moves(skills, monkeypatch):
+    import numpy as np
+    from fake_autoscript import Frame
+
+    install(monkeypatch)
+    skill = load(skills / "find_particles.py")
+    microscope = FakeMicroscope(12)
+    pitch = 6.18e-6 / 2048
+    signal = np.random.default_rng(40).uniform(200, 500, (256, 256))
+    images = iter([signal, np.roll(signal, -8, axis=1)])
+    calls = []
+
+    def scan(*args):
+        calls.append("scan")
+        return Frame(next(images), pitch)
+
+    def forbid_move(*args):
+        pytest.fail("Tracking must not move the stage")
+
+    microscope.acquisition.acquire_stem_image = scan
+    microscope.specimen.stage.absolute_move = forbid_move
+    params = dict(size_nm=[20, 60], aspect=[1.0, 1.6])
+    first = skill.track(microscope, **params)
+    assert first["factor"] is None and calls == ["scan"]
+    reference = dict(first["reference"], centre_m=[1e-6, -2e-6])
+    microscope.specimen.stage.position.x = 10 * pitch
+    second = skill.track(microscope, reference, **params)
+    assert calls == ["scan", "scan"]
+    assert second["factor"] == pytest.approx(0.8, abs=0.01)
+    assert second["centre_m"] == pytest.approx([1e-6 + 8 * pitch, -2e-6], abs=0.1 * pitch)

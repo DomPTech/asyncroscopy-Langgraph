@@ -23,8 +23,11 @@ GUIDANCE = {
         "acquire.diffraction and disc_edge at several aperture settings. Fit zero_setting and verify "
         "the residual. Avoid accepting noise by lowering trust. Require misalignment < 0.01."),
     "find_particles": (
-        "Cover the full 6 um square with calibrated STEM scans. Use size_particles, raw pixel scale "
-        "and to_stage with a list of detection lists. Check axis direction, origin and size/aspect "
+        "Use the selected find_particles workflow for the full 6 um square. Use raw pixel scale "
+        "and to_stage with a list of detection lists. For overlapping scans use movement_factor with "
+        "stage_m from the readback, image and pixel_m. Carry its reference, use centre_m for placement "
+        "and stage_matrix.turn for orientation. The first readback anchors the map. Never infer an "
+        "absolute correction from a single image or rescale particle distances. Check size/aspect "
         "filters. Count alone cannot prove localization. F1 must reach 0.6 with one-to-one matches "
         "within half the reference diameter plus 5 nm. Never hardcode a seed-specific offset."),
     "raster_count": (
@@ -125,6 +128,30 @@ class Trial:
             print("No complete score.")
 
 
+def select_particle_mode(library, mode):
+    """Pin the survey mode in the notebook's in-memory particle workflow before export."""
+    mode = mode.strip().upper()
+    if mode not in ("STEM", "TEM", "TEM_STEM"):
+        raise ValueError("Choose TEM_STEM, STEM or TEM.")
+    if library.path != ":memory:":
+        raise ValueError("Select a survey mode in a fresh notebook library.")
+    spec = library.spec("find_particles")
+    guide = library.latest("find_particles")["guide"]
+    spec["inputs"]["mode"].update(default=mode, choices=[mode])
+    if mode == "TEM":
+        keys = ("smallest_m", "largest_m", "aspect_low", "aspect_high")
+        spec["description"] = "TEM camera only. Moves X and Y for calibration and requests a return."
+        spec["inputs"] = {k: spec["inputs"][k] for k in (*keys, "mode")}
+        spec["nodes"] = {"camera": {"act": "acquire.tem_particles",
+                                    "with": {k: "{inputs." + k + "}" for k in keys}}}
+        spec["edges"] = [["start", "camera"], ["camera", "end"]]
+        spec["outputs"] = {k: "{camera." + k + "}" for k in ("found", "count", "illumination")}
+        spec["restore"] = []
+    library.delete("find_particles")
+    library.create(spec, guide)
+    return mode
+
+
 def evaluate(bench, twin, library, task, name, seeds, previous=None):
     """Use mlm3's prepare/check on the exact exported bytes. Never reuse a score file."""
     seeds = tuple(seeds)
@@ -135,7 +162,11 @@ def evaluate(bench, twin, library, task, name, seeds, previous=None):
         trial.problem = "No candidate was saved. Check model access and draft errors."
         return trial
     try:
-        text, _ = assemble(task, library, name)
+        text, report = assemble(task, library, name)
+        if task == "find_particles" and report and library.latest(task):
+            choices = library.spec(task)["inputs"]["mode"]["choices"]
+            if len(choices) == 1 and task not in report.workflows:
+                raise ValueError("The draft must call the selected find_particles workflow.")
     except (ValueError, KeyError, RuntimeError) as exc:
         trial.problem = f"Export failed: {exc}"
         return trial
@@ -151,7 +182,7 @@ def evaluate(bench, twin, library, task, name, seeds, previous=None):
         skill = bench.load_skills(tmp)[task]
         for seed in seeds:
             params, truth = bench.prepare(twin, task, seed)
-            initial = {**params, **truth}
+            initial = dict(params) if task == "find_particles" else {**params, **truth}
             if task == "tem_autofocus":
                 initial["defocus_nm"] = bench.metrics(twin)["defocus_nm"]
             error = ""
